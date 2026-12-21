@@ -420,8 +420,33 @@ export function countQueryMatches(text, query) {
   return total;
 }
 
-function normalizeMatchText(text) {
-  return String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+/**
+ * 归一化用于 DOM ↔ SQLite 比对的纯净文本：
+ * 剥离常见 Markdown 语法与中英文标点，合并连续空白并转小写。
+ */
+export function normalizeComparableText(text) {
+  return String(text ?? '')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/```[^\n]*\n?/g, ' ')
+    .replace(/`+/g, '')
+    .replace(/\*\*|__|~~/g, '')
+    .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/gm, '')
+    .replace(/[\p{P}\p{S}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function isPrefixMatch48(a, b) {
+  return a.length >= 48 && b.length >= 48 && a.slice(0, 48) === b.slice(0, 48);
+}
+
+function isContainedMatch16(a, b) {
+  if (!a || !b) return false;
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  return shorter.length >= 16 && longer.includes(shorter);
 }
 
 function mergeUniqueUrls(listA, listB, maxLen = 20) {
@@ -459,7 +484,8 @@ function mergeUniqueAttachments(listA, listB, maxLen = 30) {
 
 /**
  * 将 SQLite 归档历史（含压缩前/未渲染早期消息）与实时 DOM 节点智能融合。
- * 配对规则：同 role + 标准化文本（完全相等或前 64 字符相等），从近到远一一配对且不重复配对。
+ * 配对规则：同 role + normalizeComparableText（完全相等 / 前 48 字前缀相等 / 较短方 ≥ 16 字被包含），
+ * 从近到远一一配对且不重复配对。
  */
 export function mergeCurrentConversationItems(domItems, archiveItems) {
   const domList = Array.isArray(domItems)
@@ -498,48 +524,43 @@ export function mergeCurrentConversationItems(domItems, archiveItems) {
     });
   }
 
-  const domNorms = domList.map((d) => normalizeMatchText(d.text));
-  const arcNorms = arcList.map((a) => normalizeMatchText(a.text));
+  const domNorms = domList.map((d) => normalizeComparableText(d.text));
+  const arcNorms = arcList.map((a) => normalizeComparableText(a.text));
+  const domCompacts = domNorms.map((s) => s.replace(/\s+/g, ''));
+  const arcCompacts = arcNorms.map((s) => s.replace(/\s+/g, ''));
   const matchedDomByArc = new Array(arcList.length).fill(-1);
   const usedDom = new Set();
 
-  // 第一轮：从近到远按标准化全文精确配对，避免重复短词（如“继续”）误配到早期消息
-  for (let ai = arcList.length - 1; ai >= 0; ai -= 1) {
-    const aRole = arcList[ai].role === 'user' ? 'user' : 'assistant';
-    const aNorm = arcNorms[ai];
-    if (!aNorm) continue;
-    for (let di = domList.length - 1; di >= 0; di -= 1) {
-      if (usedDom.has(di)) continue;
-      const dRole = domList[di].role === 'user' ? 'user' : 'assistant';
-      if (dRole !== aRole) continue;
-      if (domNorms[di] === aNorm) {
-        matchedDomByArc[ai] = di;
-        usedDom.add(di);
-        break;
+  const runPairPass = (useCompact, predicate) => {
+    const aArr = useCompact ? arcCompacts : arcNorms;
+    const dArr = useCompact ? domCompacts : domNorms;
+    for (let ai = arcList.length - 1; ai >= 0; ai -= 1) {
+      if (matchedDomByArc[ai] !== -1) continue;
+      const aRole = arcList[ai].role === 'user' ? 'user' : 'assistant';
+      const aKey = aArr[ai];
+      if (!aKey) continue;
+      for (let di = domList.length - 1; di >= 0; di -= 1) {
+        if (usedDom.has(di)) continue;
+        const dRole = domList[di].role === 'user' ? 'user' : 'assistant';
+        if (dRole !== aRole) continue;
+        const dKey = dArr[di];
+        if (!dKey) continue;
+        if (predicate(aKey, dKey)) {
+          matchedDomByArc[ai] = di;
+          usedDom.add(di);
+          break;
+        }
       }
     }
-  }
+  };
 
-  // 第二轮：从近到远按标准化前 64 字符配对（处理截断或末尾微差异的长消息）
-  for (let ai = arcList.length - 1; ai >= 0; ai -= 1) {
-    if (matchedDomByArc[ai] !== -1) continue;
-    const aRole = arcList[ai].role === 'user' ? 'user' : 'assistant';
-    const aNorm = arcNorms[ai];
-    if (!aNorm) continue;
-    const aPrefix = aNorm.slice(0, 64);
-    for (let di = domList.length - 1; di >= 0; di -= 1) {
-      if (usedDom.has(di)) continue;
-      const dRole = domList[di].role === 'user' ? 'user' : 'assistant';
-      if (dRole !== aRole) continue;
-      const dNorm = domNorms[di];
-      if (!dNorm) continue;
-      if (dNorm.slice(0, 64) === aPrefix && (aNorm.length >= 64 || dNorm.length >= 64 || aNorm === dNorm)) {
-        matchedDomByArc[ai] = di;
-        usedDom.add(di);
-        break;
-      }
-    }
-  }
+  // 由严格到宽松，从近到远配对：先精确，再前 48 字前缀，再较短方 ≥ 16 字包含（最后兼容无空白差异）
+  runPairPass(false, (a, d) => a === d);
+  runPairPass(false, (a, d) => isPrefixMatch48(a, d));
+  runPairPass(false, (a, d) => isContainedMatch16(a, d));
+  runPairPass(true, (a, d) => a === d);
+  runPairPass(true, (a, d) => isPrefixMatch48(a, d));
+  runPairPass(true, (a, d) => isContainedMatch16(a, d));
 
   const merged = [];
   for (let ai = 0; ai < arcList.length; ai += 1) {
@@ -555,7 +576,7 @@ export function mergeCurrentConversationItems(domItems, archiveItems) {
         ...dom,
         id: arc.id || dom.id || `arc-${ai}`,
         role,
-        text: domText.length >= arcText.length ? domText : arcText,
+        text: domCompacts[di].length >= arcCompacts[ai].length ? domText : arcText,
         urls: mergeUniqueUrls(dom.urls, arc.urls),
         attachments: mergeUniqueAttachments(dom.attachments, arc.attachments),
         timestampMs: toFiniteNumber(dom.timestampMs) ?? toFiniteNumber(arc.timestampMs) ?? null,

@@ -8,6 +8,7 @@ import {
   formatNavigatorSnippet,
   createNavigatorStarStore,
   countQueryMatches,
+  normalizeComparableText,
   mergeCurrentConversationItems,
   DEFAULT_NAV_SHORTCUT,
   normalizeShortcutEvent,
@@ -211,11 +212,33 @@ function createNavigatorMiniDom({ convId = 'conv-nav-1', pathname = `/c/${convId
       this.attrs.delete(k);
     }
 
+    get firstChild() {
+      return this.children[0] || null;
+    }
+
+    get lastElementChild() {
+      return this.children[this.children.length - 1] || null;
+    }
+
     appendChild(child) {
       if (child.parentElement) child.remove();
       child.parentElement = this;
       child.isConnected = true;
       this.children.push(child);
+      return child;
+    }
+
+    insertBefore(child, refNode) {
+      if (child.parentElement) child.remove();
+      child.parentElement = this;
+      child.isConnected = true;
+      if (!refNode) {
+        this.children.push(child);
+        return child;
+      }
+      const idx = this.children.indexOf(refNode);
+      if (idx >= 0) this.children.splice(idx, 0, child);
+      else this.children.push(child);
       return child;
     }
 
@@ -507,6 +530,7 @@ function withNavigatorGlobals(env, fn) {
     'formatNavigatorSnippet',
     'createNavigatorStarStore',
     'countQueryMatches',
+    'normalizeComparableText',
     'mergeCurrentConversationItems',
     'DEFAULT_NAV_SHORTCUT',
     'normalizeShortcutEvent',
@@ -538,6 +562,7 @@ function withNavigatorGlobals(env, fn) {
   globalThis.formatNavigatorSnippet = formatNavigatorSnippet;
   globalThis.createNavigatorStarStore = createNavigatorStarStore;
   globalThis.countQueryMatches = countQueryMatches;
+  globalThis.normalizeComparableText = normalizeComparableText;
   globalThis.mergeCurrentConversationItems = mergeCurrentConversationItems;
   globalThis.DEFAULT_NAV_SHORTCUT = DEFAULT_NAV_SHORTCUT;
   globalThis.normalizeShortcutEvent = normalizeShortcutEvent;
@@ -1637,13 +1662,25 @@ test('navigator.js：浮岛样式、current 增量缓存与切会话清空、折
       try {
         ctrl.start();
 
-        // 1) 右侧时间轴脱离边线 + 液态玻璃圆角竖胶囊样式
+        // 1) 右侧时间轴：无底座透明裸刻度 + 默认隐藏 + 滑入右侧 26px 显现
         const railHost = env.body.querySelector('[data-ag-nav-rail="1"]');
+        const railRoot = railHost.shadowRoot.querySelector('.nav-rail');
         const railStyleText = railHost.shadowRoot.querySelector('style').textContent;
-        assert.ok(railStyleText.includes('right: 20px;'), '时间轴应脱离边线移至 right: 20px');
-        assert.ok(railStyleText.includes('width: 36px;'), '时间轴外层胶囊宽度应为 36px');
-        assert.ok(railStyleText.includes('blur(14px) saturate(180%)'), '时间轴应使用液态玻璃毛玻璃背景');
+        assert.ok(railStyleText.includes('right: 10px;'), '无底座时间轴应贴近右侧 right: 10px');
+        assert.ok(railStyleText.includes('width: 24px;'), '无底座时间轴宽度应为 24px');
+        assert.ok(railStyleText.includes('background: transparent;'), '时间轴应彻底移除白底贴膏背景');
+        assert.ok(railStyleText.includes('border: none;'), '时间轴应移除边框');
+        assert.ok(railStyleText.includes('box-shadow: none;'), '时间轴应移除外阴影');
+        assert.equal(railRoot.classList.contains('is-revealed'), false, '时间轴默认应完全隐藏');
+        assert.equal(railRoot.classList.contains('needs-fallback-search'), true, '找不到底栏时应启用兜底搜索入口');
         assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-dark'), '1');
+
+        // 鼠标滑入右侧 26px 热区 → 浮现；移出 220ms 后淡出
+        env.doc.dispatchEvent({ type: 'mousemove', clientX: 1260, clientY: 300 });
+        assert.equal(railRoot.classList.contains('is-revealed'), true, '滑入右侧 26px 热区应显现时间轴');
+        env.doc.dispatchEvent({ type: 'mousemove', clientX: 800, clientY: 300 });
+        await new Promise((r) => setTimeout(r, 280));
+        assert.equal(railRoot.classList.contains('is-revealed'), false, '移出热区约 220ms 后应自动隐藏');
 
         // 2) current 历史同步与 unchanged: true 保留缓存
         ctrl.updateProjectHistory({
@@ -1724,15 +1761,23 @@ test('navigator.js：浮岛样式、current 增量缓存与切会话清空、折
         assert.ok(expView, '应渲染 .nav-expanded-view 展开面板');
         assert.ok(expView.querySelector('.nav-hl'), '展开原文内应高亮搜索关键词');
 
-        // 4) 搜索 DOM 中存在的节点并点击定位 → 注册 CSS.highlights('ag-nav-keyword')
+        // 4) 搜索 DOM 中存在的节点并点击定位 → 立刻关闭浮层 + 注册 CSS.highlights + 渲染圆角亮黄浮层
         input.value = 'glass';
         input.dispatchEvent({ type: 'input', target: input });
         const liveCards = modalHost.shadowRoot.querySelectorAll('.nav-item');
         assert.ok(liveCards.length >= 1);
         liveCards[0].querySelectorAll('.nav-act-btn')[0].click();
+        assert.equal(
+          modalHost.shadowRoot.querySelector('.nav-modal-wrap').classList.contains('is-open'),
+          false,
+          '命中 DOM 节点时点击定位应立刻关闭搜索浮层'
+        );
         await new Promise((r) => setImmediate(r));
         assert.ok(highlightMap.has('ag-nav-keyword'), '跳转 DOM 节点时应注册 ag-nav-keyword 原生高亮');
         assert.equal(highlightMap.get('ag-nav-keyword').ranges.length, 2, '应高亮文本中的两处 glass');
+        const hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+        assert.ok(hlLayer, '应渲染 Range.getClientRects 双保险高亮浮层容器');
+        assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-rect').length, 2, '双保险浮层应渲染 2 个高亮块');
 
         // 5) 自定义快捷键录制：Esc 取消不关浮层、组合键保存生效、退格恢复默认
         ctrl.openSearch('current');
@@ -1773,9 +1818,10 @@ test('navigator.js：浮岛样式、current 增量缓存与切会话清空、折
         assert.equal(ctrl.getCurrentHistoryRevision(), '');
         assert.equal(ctrl.getHistoryRevision(), '');
 
-        // 7) cleanup 清除 CSS.highlights 与 data-ag-nav-dark
+        // 7) cleanup 清除 CSS.highlights、高亮浮层与 data-ag-nav-dark
         ctrl.cleanup();
         assert.equal(highlightMap.has('ag-nav-keyword'), false, 'cleanup 必须清除 ag-nav-keyword 高亮');
+        assert.equal(env.body.querySelector('[data-ag-nav-hl-layer="1"]'), null, 'cleanup 必须移除高亮浮层容器');
         assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-dark'), null);
       } finally {
         ctrl.cleanup();
@@ -2061,4 +2107,237 @@ test('Codex 审查回归 2：切换会话调用 syncLayout 立即清空旧会话
       ctrl.cleanup();
     }
   });
+});
+
+test('修复回归 1：normalizeComparableText 与 mergeCurrentConversationItems 精准配对 Markdown 与 DOM 文本', () => {
+  const mdText = '### 标题\n这是**加粗**内容，详见 [官方文档](https://example.com/docs)！';
+  const domPlain = '标题 这是加粗内容，详见 官方文档！';
+  assert.equal(normalizeComparableText(mdText), normalizeComparableText(domPlain));
+  assert.equal(normalizeComparableText('![预览图](https://img/a.png) `code` ~~old~~'), '预览图 code old');
+
+  const domEl1 = { tagName: 'DIV', isConnected: true, id: 'dom-md-1' };
+  const domEl2 = { tagName: 'DIV', isConnected: true, id: 'dom-md-2' };
+  const archiveItems = [
+    {
+      id: 'stable-md-1',
+      idx: 0,
+      role: 'assistant',
+      text: mdText,
+      urls: ['https://example.com/docs'],
+      attachments: [],
+      beforeCompact: false,
+    },
+    {
+      id: 'stable-md-2',
+      idx: 1,
+      role: 'user',
+      text: '> 请检查**液体玻璃**配色方案与 `right: 10px` 边距，确保深浅色都自然',
+      urls: [],
+      attachments: [],
+      beforeCompact: false,
+    },
+  ];
+  const domItems = [
+    {
+      id: 'tmp-dom-1',
+      role: 'assistant',
+      text: '标题这是加粗内容，详见 官方文档！', // 模拟块级标签间无空格拼接
+      urls: [],
+      attachments: [],
+      el: domEl1,
+    },
+    {
+      id: 'tmp-dom-2',
+      role: 'user',
+      text: '请检查液体玻璃配色方案与 right: 10px 边距',
+      urls: [],
+      attachments: [],
+      el: domEl2,
+    },
+  ];
+
+  const merged = mergeCurrentConversationItems(domItems, archiveItems);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].id, 'stable-md-1', 'Markdown 配对后应保留稳定归档 ID');
+  assert.equal(merged[0].inDom, true, 'Markdown AI 回复应成功绑定真实 DOM');
+  assert.equal(merged[0].el, domEl1);
+  assert.equal(merged[1].id, 'stable-md-2', '较短方 >= 16 字包含匹配应保留稳定归档 ID');
+  assert.equal(merged[1].inDom, true, '包含匹配的用户消息应绑定真实 DOM');
+  assert.equal(merged[1].el, domEl2);
+});
+
+test('修复回归 2：底栏放大镜挂载、跨子节点高亮、双保险浮层与清理', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-footer-hl' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+
+  // 构造带左右分组与 HUD 占位的底栏
+  const footer = env.doc.createElement('div');
+  footer.className = 'agy-composer-footer';
+  const leftGroup = env.doc.createElement('div');
+  const rightGroup = env.doc.createElement('div');
+  const hudHost = env.doc.createElement('div');
+  hudHost.setAttribute('data-ag-hud-host', '1');
+  const voiceBtn = env.doc.createElement('button');
+  rightGroup.appendChild(hudHost);
+  rightGroup.appendChild(voiceBtn);
+  footer.appendChild(leftGroup);
+  footer.appendChild(rightGroup);
+  convView.appendChild(footer);
+
+  // 构造跨 <strong> / <span> 的 DOM 节点文本
+  const strongEl = env.doc.createElement('strong');
+  const spanEl = env.doc.createElement('span');
+  env.a1.appendChild(strongEl);
+  env.a1.appendChild(spanEl);
+  const tn1 = { nodeType: 3, nodeValue: '前面文字 ', parentElement: env.a1 };
+  const tn2 = { nodeType: 3, nodeValue: '跨节点', parentElement: strongEl };
+  const tn3 = { nodeType: 3, nodeValue: '高亮关键词', parentElement: spanEl };
+  const tn4 = { nodeType: 3, nodeValue: ' 结尾文字', parentElement: env.a1 };
+  env.a1.textContent = '前面文字 跨节点高亮关键词 结尾文字';
+
+  const prevCss = Object.getOwnPropertyDescriptor(globalThis, 'CSS');
+  const prevHighlight = Object.getOwnPropertyDescriptor(globalThis, 'Highlight');
+  const prevNodeFilter = Object.getOwnPropertyDescriptor(globalThis, 'NodeFilter');
+  const highlightMap = new Map();
+  class FakeHighlight {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  }
+  env.doc.createTreeWalker = (root) => {
+    const nodes = root === env.a1 ? [tn1, tn2, tn3, tn4] : [];
+    let i = 0;
+    return {
+      nextNode: () => (i < nodes.length ? nodes[i++] : null),
+    };
+  };
+  env.doc.createRange = () => ({
+    startContainer: null,
+    startOffset: 0,
+    endContainer: null,
+    endOffset: 0,
+    setStart(node, off) {
+      this.startContainer = node;
+      this.startOffset = off;
+    },
+    setEnd(node, off) {
+      this.endContainer = node;
+      this.endOffset = off;
+    },
+    getBoundingClientRect() {
+      return { left: 120, top: 240, right: 240, bottom: 262, width: 120, height: 22 };
+    },
+    getClientRects() {
+      return [
+        { left: 120, top: 240, right: 170, bottom: 262, width: 50, height: 22 },
+        { left: 170, top: 240, right: 240, bottom: 262, width: 70, height: 22 },
+      ];
+    },
+  });
+
+  Object.defineProperty(globalThis, 'CSS', { value: { highlights: highlightMap }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Highlight', { value: FakeHighlight, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'NodeFilter', { value: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 }, configurable: true, writable: true });
+
+  try {
+    await withNavigatorGlobals(env, async () => {
+      const ctrl = createDesktopNavigatorController({
+        detectDarkTheme: () => false,
+        getLang: () => 'zh',
+        isEnabled: true,
+        getConversationId: () => 'conv-footer-hl',
+      });
+      try {
+        ctrl.start();
+
+        // 1) 底栏触发按钮挂载在右侧按钮组且紧邻 HUD 前，右侧时间轴不再显示兜底放大镜
+        const triggerBtn = env.body.querySelector('[data-ag-nav-trigger="1"]');
+        assert.ok(triggerBtn, '应挂载底栏透明放大镜触发按钮');
+        assert.equal(triggerBtn.getAttribute('data-ag-zh-ui'), '1');
+        assert.equal(triggerBtn.getAttribute('translate'), 'no');
+        assert.ok(triggerBtn.getAttribute('title').includes('⌘⇧K'));
+        assert.equal(triggerBtn.parentElement, rightGroup, '触发按钮应挂载在底栏右侧按钮组');
+        assert.equal(rightGroup.children[0], triggerBtn, '触发按钮应紧挨 HUD 胶囊之前');
+
+        const railRoot = env.body.querySelector('[data-ag-nav-rail="1"]').shadowRoot.querySelector('.nav-rail');
+        assert.equal(railRoot.classList.contains('needs-fallback-search'), false, '有底栏时时间轴不应显示兜底搜索按钮');
+
+        // 2) 合规 ::highlight 规则不包含 border-radius 或 color: inherit
+        const globalStyle = env.head.querySelector('style[data-ag-nav-style="1"]').textContent;
+        const hlRuleMatch = globalStyle.match(/::highlight\(ag-nav-keyword\)\s*\{([^}]*)\}/);
+        assert.ok(hlRuleMatch, '应注入合规 ::highlight(ag-nav-keyword) 规则');
+        assert.ok(!hlRuleMatch[1].includes('border-radius'), '::highlight 规则禁止包含 border-radius');
+        assert.ok(!hlRuleMatch[1].includes('color: inherit'), '::highlight 规则禁止使用 color: inherit');
+        assert.ok(hlRuleMatch[1].includes('#ffe066') && hlRuleMatch[1].includes('#111827'));
+
+        // 3) 点击底栏放大镜打开浮层，检索 Markdown 归档条目（对应跨节点 DOM）并点击定位
+        ctrl.updateProjectHistory({
+          status: 'ok',
+          revision: 'proj-hl',
+          projectLabel: 'HL',
+          itemCount: 0,
+          items: [],
+          current: {
+            status: 'ok',
+            revision: 'cur-hl',
+            itemCount: 1,
+            compactedCount: 0,
+            items: [
+              {
+                id: 'arc-md-cross',
+                idx: 0,
+                role: 'assistant',
+                text: '前面文字 **跨节点**高亮关键词 结尾文字',
+                beforeCompact: false,
+              },
+            ],
+          },
+        });
+        triggerBtn.click();
+        const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+        assert.equal(modalHost.shadowRoot.querySelector('.nav-modal-wrap').classList.contains('is-open'), true);
+
+        const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+        input.value = '跨节点高亮关键词';
+        input.dispatchEvent({ type: 'input', target: input });
+        const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+        assert.equal(cards.length, 1);
+
+        cards[0].querySelectorAll('.nav-act-btn')[0].click();
+        assert.equal(
+          modalHost.shadowRoot.querySelector('.nav-modal-wrap').classList.contains('is-open'),
+          false,
+          '点击定位应立刻关闭搜索浮层'
+        );
+        await new Promise((r) => setImmediate(r));
+
+        assert.ok(highlightMap.has('ag-nav-keyword'), '跨节点匹配应注册 CSS.highlights');
+        const range = highlightMap.get('ag-nav-keyword').ranges[0];
+        assert.equal(range.startContainer, tn2, '高亮起点应精准落在 <strong> 内文本节点');
+        assert.equal(range.startOffset, 0);
+        assert.equal(range.endContainer, tn3, '高亮终点应精准落在 <span> 内文本节点');
+        assert.equal(range.endOffset, 5);
+
+        const hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+        assert.ok(hlLayer, '应渲染 [data-ag-nav-hl-layer="1"] 双保险浮层');
+        assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-rect').length, 2, '应按 getClientRects() 渲染 2 个圆角高亮块');
+
+        // 4) cleanup 彻底移除底栏按钮、高亮浮层与监听
+        ctrl.cleanup();
+        assert.equal(env.body.querySelector('[data-ag-nav-trigger="1"]'), null, 'cleanup 应移除底栏放大镜按钮');
+        assert.equal(env.body.querySelector('[data-ag-nav-hl-layer="1"]'), null, 'cleanup 应移除高亮浮层');
+        assert.equal(highlightMap.has('ag-nav-keyword'), false, 'cleanup 应清空 CSS.highlights');
+        assert.deepEqual(env.getListenerCounts(), { doc: 0, win: 0 });
+      } finally {
+        ctrl.cleanup();
+      }
+    });
+  } finally {
+    if (prevCss) Object.defineProperty(globalThis, 'CSS', prevCss);
+    else delete globalThis.CSS;
+    if (prevHighlight) Object.defineProperty(globalThis, 'Highlight', prevHighlight);
+    else delete globalThis.Highlight;
+    if (prevNodeFilter) Object.defineProperty(globalThis, 'NodeFilter', prevNodeFilter);
+    else delete globalThis.NodeFilter;
+  }
 });

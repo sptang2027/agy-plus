@@ -18,16 +18,23 @@ export function createDesktopNavigatorController({
   const MODAL_ATTR = 'data-ag-nav-modal';
   const STYLE_ATTR = 'data-ag-nav-style';
   const FLASH_ATTR = 'data-ag-nav-flash';
+  const HL_LAYER_ATTR = 'data-ag-nav-hl-layer';
+  const TRIGGER_ATTR = 'data-ag-nav-trigger';
   const DARK_ROOT_ATTR = 'data-ag-nav-dark';
   const KEYWORD_HL_NAME = 'ag-nav-keyword';
+  const NON_MAIN_COMPOSER_SELECTOR =
+    '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
   const USER_MSG_SELECTOR = '[data-testid="user-message-content"]';
   const AI_MSG_SELECTOR =
     '[data-testid="planner-response-text"], [data-testid="agent-response"] [data-markdown-root], [data-message-author-role="assistant"]';
   const LONG_PRESS_MS = 450;
   const FLASH_DURATION_MS = 1800;
-  const KEYWORD_HL_DURATION_MS = 5000;
+  const KEYWORD_HL_DURATION_MS = 5500;
   const MAX_HIGHLIGHT_RANGES = 120;
-  const MAX_SCROLL_STEPS = 6;
+  const MAX_SCROLL_STEPS = 16;
+  const SCROLL_STEP_WAIT_MS = 50;
+  const EDGE_REVEAL_PX = 26;
+  const EDGE_HIDE_DELAY_MS = 220;
   const PAGE_SIZE = 80;
 
   let enabled = isEnabled !== false;
@@ -77,6 +84,9 @@ export function createDesktopNavigatorController({
   let railTicksEl = null;
   let previewEl = null;
   let toastEl = null;
+  let triggerBtn = null;
+  let triggerFooter = null;
+  let hlLayerEl = null;
 
   let modalHost = null;
   let modalShadow = null;
@@ -98,12 +108,19 @@ export function createDesktopNavigatorController({
   let flashTimer = null;
   let flashTargetEl = null;
   let keywordHighlightTimer = null;
+  let hlSyncTimers = [];
+  let activeHighlightRanges = [];
+  let activeHighlightScroller = null;
   let scrollStepTimer = null;
   let scrollToken = 0;
   let toastTimer = null;
   let longPressTimer = null;
   let longPressFired = false;
   let railTickElements = [];
+  let railHideTimer = null;
+  let isRailRevealed = false;
+  let isPointerInEdge = false;
+  let isPointerOverRail = false;
 
   const starStore =
     typeof createNavigatorStarStore === 'function'
@@ -213,7 +230,7 @@ export function createDesktopNavigatorController({
         toastCopyFailed: 'Copy failed, please copy manually',
         toastStarred: 'Starred prompt',
         toastUnstarred: 'Removed star',
-        toastExpandedCollapsed: 'Message is collapsed; expanded inline',
+        toastExpandedCollapsed: 'This message is in an earlier compacted record; expanded inline',
         toastShortcutSaved: (lbl) => `Shortcut set to ${lbl}`,
         toastShortcutReset: (lbl) => `Reset shortcut to ${lbl}`,
         toastShortcutNeedMod: 'Combine with ⌘ / ⌃ / ⌥',
@@ -263,7 +280,7 @@ export function createDesktopNavigatorController({
       toastCopyFailed: '复制失败，请手动复制',
       toastStarred: '已标星收藏',
       toastUnstarred: '已取消标星',
-      toastExpandedCollapsed: '该条已折叠，已在浮层内展开全文',
+      toastExpandedCollapsed: '该消息在早期压缩记录中（当前页面未渲染），已为你展开全文',
       toastShortcutSaved: (lbl) => `快捷键已设为 ${lbl}`,
       toastShortcutReset: (lbl) => `已恢复默认快捷键 ${lbl}`,
       toastShortcutNeedMod: '请搭配 ⌘ / ⌃ / ⌥ 组合键',
@@ -593,11 +610,121 @@ export function createDesktopNavigatorController({
       clearTimeout(keywordHighlightTimer);
       keywordHighlightTimer = null;
     }
+    if (hlSyncTimers.length > 0) {
+      for (const timer of hlSyncTimers) {
+        clearTimeout(timer);
+      }
+      hlSyncTimers = [];
+    }
+    activeHighlightRanges = [];
+    activeHighlightScroller = null;
     try {
       if (typeof CSS !== 'undefined' && CSS?.highlights && typeof CSS.highlights.delete === 'function') {
         CSS.highlights.delete(KEYWORD_HL_NAME);
       }
     } catch {}
+    if (hlLayerEl) {
+      hlLayerEl.textContent = '';
+    }
+  }
+
+  function ensureHighlightLayer() {
+    if (hlLayerEl && hlLayerEl.isConnected !== false) return hlLayerEl;
+    if (!document.body || typeof document.createElement !== 'function') return null;
+    const existing = document.querySelector?.(`[${HL_LAYER_ATTR}="1"]`);
+    if (existing) {
+      hlLayerEl = existing;
+      return hlLayerEl;
+    }
+    const layer = document.createElement('div');
+    layer.setAttribute(HL_LAYER_ATTR, '1');
+    layer.setAttribute('data-ag-zh-ui', '1');
+    layer.setAttribute('translate', 'no');
+    layer.style.position = 'fixed';
+    layer.style.inset = '0';
+    layer.style.pointerEvents = 'none';
+    layer.style.zIndex = '2147483630';
+    layer.style.overflow = 'hidden';
+    document.body.appendChild(layer);
+    hlLayerEl = layer;
+    return hlLayerEl;
+  }
+
+  function renderHighlightOverlayRects() {
+    if (activeHighlightRanges.length === 0) {
+      if (hlLayerEl) hlLayerEl.textContent = '';
+      return;
+    }
+    const layer = ensureHighlightLayer();
+    if (!layer || typeof document.createElement !== 'function') return;
+    layer.textContent = '';
+
+    const vw = Number(window.innerWidth) || 1280;
+    const vh = Number(window.innerHeight) || 800;
+    let clipLeft = 0;
+    let clipTop = 0;
+    let clipRight = vw;
+    let clipBottom = vh;
+
+    if (
+      activeHighlightScroller &&
+      activeHighlightScroller.isConnected !== false &&
+      typeof activeHighlightScroller.getBoundingClientRect === 'function'
+    ) {
+      try {
+        const sr = activeHighlightScroller.getBoundingClientRect();
+        if (sr && Number(sr.width) > 0 && Number(sr.height) > 0) {
+          clipLeft = Math.max(0, Number(sr.left) || 0);
+          clipTop = Math.max(0, Number(sr.top) || 0);
+          clipRight = Math.min(vw, Number(sr.right) || vw);
+          clipBottom = Math.min(vh, Number(sr.bottom) || vh);
+        }
+      } catch {}
+    }
+
+    for (const range of activeHighlightRanges) {
+      let rects = [];
+      try {
+        if (typeof range?.getClientRects === 'function') {
+          rects = Array.from(range.getClientRects() || []);
+        } else if (typeof range?.getBoundingClientRect === 'function') {
+          const single = range.getBoundingClientRect();
+          if (single) rects = [single];
+        }
+      } catch {
+        rects = [];
+      }
+      for (const rect of rects) {
+        if (!rect) continue;
+        const rw = Number(rect.width);
+        const rh = Number(rect.height);
+        if (!(rw >= 1) || !(rh >= 1)) continue;
+        const rLeft = Number(rect.left) || 0;
+        const rTop = Number(rect.top) || 0;
+        const rRight = Number.isFinite(Number(rect.right)) ? Number(rect.right) : rLeft + rw;
+        const rBottom = Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : rTop + rh;
+
+        const left = Math.max(rLeft, clipLeft);
+        const top = Math.max(rTop, clipTop);
+        const right = Math.min(rRight, clipRight);
+        const bottom = Math.min(rBottom, clipBottom);
+        if (right - left < 1 || bottom - top < 1) continue;
+
+        const block = document.createElement('div');
+        block.className = 'ag-nav-hl-rect';
+        block.setAttribute('data-ag-zh-ui', '1');
+        block.setAttribute('translate', 'no');
+        block.style.left = `${left.toFixed(1)}px`;
+        block.style.top = `${top.toFixed(1)}px`;
+        block.style.width = `${(right - left).toFixed(1)}px`;
+        block.style.height = `${(bottom - top).toFixed(1)}px`;
+        layer.appendChild(block);
+      }
+    }
+  }
+
+  function escapeRegExpLocal(str) {
+    return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
   function tokenizeQuerySimple(query) {
@@ -668,26 +795,59 @@ export function createDesktopNavigatorController({
         typeof NodeFilter !== 'undefined'
       ) {
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const segments = [];
+        let fullText = '';
         let node;
         while ((node = walker.nextNode())) {
-          if (ranges.length >= MAX_HIGHLIGHT_RANGES) break;
           if (node.parentElement?.closest?.('[data-ag-zh-ui="1"]')) continue;
           const text = String(node.nodeValue ?? '');
           if (!text) continue;
-          const lower = text.toLowerCase();
-          for (const tk of tokens) {
-            if (!tk) continue;
-            let pos = 0;
-            while (pos <= lower.length - tk.length && ranges.length < MAX_HIGHLIGHT_RANGES) {
-              const idx = lower.indexOf(tk, pos);
-              if (idx === -1) break;
-              const range = document.createRange();
-              range.setStart(node, idx);
-              range.setEnd(node, idx + tk.length);
-              ranges.push(range);
-              if (!firstRange) firstRange = range;
-              pos = idx + tk.length;
+          const start = fullText.length;
+          fullText += text;
+          segments.push({ node, start, end: fullText.length });
+        }
+
+        const resolvePos = (charPos, isEnd) => {
+          for (let i = 0; i < segments.length; i += 1) {
+            const seg = segments[i];
+            if (isEnd ? charPos > seg.start && charPos <= seg.end : charPos >= seg.start && charPos < seg.end) {
+              return { node: seg.node, offset: charPos - seg.start };
             }
+          }
+          return null;
+        };
+
+        if (fullText && segments.length > 0) {
+          const sortedTokens = [...tokens].sort((a, b) => b.length - a.length);
+          const spans = [];
+          for (const tk of sortedTokens) {
+            if (!tk || spans.length >= MAX_HIGHLIGHT_RANGES) continue;
+            const re = new RegExp(escapeRegExpLocal(tk), 'gi');
+            let match;
+            while ((match = re.exec(fullText)) !== null && spans.length < MAX_HIGHLIGHT_RANGES) {
+              if (!match[0]) {
+                re.lastIndex += 1;
+                continue;
+              }
+              const s = match.index;
+              const e = s + match[0].length;
+              if (!spans.some((prev) => s < prev.end && e > prev.start)) {
+                spans.push({ start: s, end: e });
+              }
+            }
+          }
+
+          spans.sort((a, b) => a.start - b.start || a.end - b.end);
+          for (const sp of spans) {
+            if (ranges.length >= MAX_HIGHLIGHT_RANGES) break;
+            const startPos = resolvePos(sp.start, false);
+            const endPos = resolvePos(sp.end, true);
+            if (!startPos || !endPos) continue;
+            const range = document.createRange();
+            range.setStart(startPos.node, startPos.offset);
+            range.setEnd(endPos.node, endPos.offset);
+            ranges.push(range);
+            if (!firstRange) firstRange = range;
           }
         }
       }
@@ -698,6 +858,8 @@ export function createDesktopNavigatorController({
     }
 
     if (ranges.length > 0) {
+      activeHighlightRanges = ranges;
+      activeHighlightScroller = findChatScrollContainer(el);
       try {
         if (
           typeof CSS !== 'undefined' &&
@@ -706,11 +868,21 @@ export function createDesktopNavigatorController({
           typeof Highlight === 'function'
         ) {
           CSS.highlights.set(KEYWORD_HL_NAME, new Highlight(...ranges));
-          keywordHighlightTimer = setTimeout(() => {
-            clearKeywordHighlights();
-          }, KEYWORD_HL_DURATION_MS);
         }
       } catch {}
+      renderHighlightOverlayRects();
+      for (const delay of [180, 450]) {
+        const timer = setTimeout(() => {
+          hlSyncTimers = hlSyncTimers.filter((t) => t !== timer);
+          if (mounted && activeHighlightRanges.length > 0) {
+            renderHighlightOverlayRects();
+          }
+        }, delay);
+        hlSyncTimers.push(timer);
+      }
+      keywordHighlightTimer = setTimeout(() => {
+        clearKeywordHighlights();
+      }, KEYWORD_HL_DURATION_MS);
     }
 
     return { count: ranges.length, firstRange };
@@ -798,7 +970,51 @@ export function createDesktopNavigatorController({
     return true;
   }
 
-  function findConnectedItemMatch(targetItem) {
+  function normalizeComparableLocal(text) {
+    if (typeof normalizeComparableText === 'function') {
+      return normalizeComparableText(text);
+    }
+    return String(text ?? '')
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/```[^\n]*\n?/g, ' ')
+      .replace(/`+/g, '')
+      .replace(/\*\*|__|~~/g, '')
+      .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/gm, '')
+      .replace(/[\p{P}\p{S}]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function isNormPrefixOrContained(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (a.length >= 48 && b.length >= 48 && a.slice(0, 48) === b.slice(0, 48)) return true;
+    const shorter = a.length <= b.length ? a : b;
+    const longer = a.length <= b.length ? b : a;
+    return shorter.length >= 16 && longer.includes(shorter);
+  }
+
+  function computeBigramSimilarity(a, b) {
+    if (!a || !b) return 0;
+    if (a === b) return 1;
+    if (a.length < 2 || b.length < 2) {
+      return a.includes(b) || b.includes(a) ? 0.5 : 0;
+    }
+    const setA = new Set();
+    for (let i = 0; i <= a.length - 2; i += 1) setA.add(a.slice(i, i + 2));
+    const setB = new Set();
+    for (let i = 0; i <= b.length - 2; i += 1) setB.add(b.slice(i, i + 2));
+    let hits = 0;
+    for (const g of setA) {
+      if (setB.has(g)) hits += 1;
+    }
+    const union = setA.size + setB.size - hits;
+    return union > 0 ? hits / union : 0;
+  }
+
+  function findConnectedItemMatch(targetItem, query = '') {
     if (!targetItem) return null;
     if (targetItem.el && targetItem.el.isConnected !== false) {
       return targetItem;
@@ -806,21 +1022,54 @@ export function createDesktopNavigatorController({
     collectCurrentMessages();
     const byId = currentMessages.find((m) => m.id === targetItem.id && m.el && m.el.isConnected !== false);
     if (byId) return byId;
-    const targetNorm = String(targetItem.text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
-    if (!targetNorm) return null;
-    const targetPrefix = targetNorm.slice(0, 64);
-    return (
-      currentMessages.find((m) => {
-        if (!m.el || m.el.isConnected === false) return false;
-        if (m.role !== targetItem.role) return false;
-        const mNorm = String(m.text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
-        return mNorm === targetNorm || (mNorm.length >= 64 && targetNorm.length >= 64 && mNorm.slice(0, 64) === targetPrefix);
-      }) || null
+
+    const connectedSameRole = currentMessages.filter(
+      (m) => m.el && m.el.isConnected !== false && m.role === targetItem.role
     );
+    if (connectedSameRole.length === 0) return null;
+
+    const targetNorm = normalizeComparableLocal(targetItem.text);
+    const targetCompact = targetNorm.replace(/\s+/g, '');
+    if (targetNorm) {
+      const exact = connectedSameRole.find((m) => normalizeComparableLocal(m.text) === targetNorm);
+      if (exact) return exact;
+      const loose = connectedSameRole.find((m) => {
+        const mNorm = normalizeComparableLocal(m.text);
+        if (isNormPrefixOrContained(mNorm, targetNorm)) return true;
+        return isNormPrefixOrContained(mNorm.replace(/\s+/g, ''), targetCompact);
+      });
+      if (loose) return loose;
+    }
+
+    // 兜底：若仍未匹配且存在搜索词，在同角色 DOM 消息中找包含全部搜索词且最相似的节点
+    const tokens = tokenizeQuerySimple(query);
+    if (tokens.length > 0) {
+      let bestMatch = null;
+      let bestScore = -1;
+      for (const m of connectedSameRole) {
+        const rawLower = String(m.text ?? '').toLowerCase();
+        const mNorm = normalizeComparableLocal(m.text);
+        const containsAll = tokens.every((tk) => {
+          if (rawLower.includes(tk)) return true;
+          const tkNorm = normalizeComparableLocal(tk);
+          return Boolean(tkNorm) && mNorm.includes(tkNorm);
+        });
+        if (!containsAll) continue;
+        const sim = targetCompact
+          ? computeBigramSimilarity(mNorm.replace(/\s+/g, ''), targetCompact)
+          : 0.1;
+        if (sim > bestScore) {
+          bestScore = sim;
+          bestMatch = m;
+        }
+      }
+      if (bestMatch) return bestMatch;
+    }
+    return null;
   }
 
   function locateItem(item, query = '') {
-    const matched = findConnectedItemMatch(item);
+    const matched = findConnectedItemMatch(item, query);
     if (!matched?.el) return false;
     return locateElementWithHighlight(matched.el, query);
   }
@@ -841,15 +1090,16 @@ export function createDesktopNavigatorController({
     const myToken = scrollToken;
     const convAtStart = resolveConversationId();
 
-    // 1) 若已在 DOM 中，直接关闭浮层并滚动到关键词 + 彩色高亮
-    const direct = findConnectedItemMatch(item);
+    // 1) 若已在 DOM 中，立刻关闭浮层并滚动到关键词 + 双保险高亮
+    const direct = findConnectedItemMatch(item, query);
     if (direct?.el) {
       closeSearch();
       locateElementWithHighlight(direct.el, query);
       return true;
     }
 
-    // 2) 未渲染的早期条目：尝试向上滚动聊天容器最多 6 步以触发懒加载
+    // 2) 未在 DOM 中：也立刻关闭浮层避免遮挡，再用瞬时步进向上快找
+    closeSearch();
     const scroller = findChatScrollContainer(null);
     if (scroller && Number(scroller.scrollTop) > 0) {
       for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
@@ -860,22 +1110,13 @@ export function createDesktopNavigatorController({
         if (curTop <= 0) break;
         const stepSize = Math.max((Number(scroller.clientHeight) || 600) * 0.85, 600);
         const nextTop = Math.max(0, curTop - stepSize);
-        try {
-          if (typeof scroller.scrollTo === 'function') {
-            scroller.scrollTo({ top: nextTop, behavior: 'smooth' });
-          } else {
-            scroller.scrollTop = nextTop;
-          }
-        } catch {
-          scroller.scrollTop = nextTop;
-        }
-        await waitScrollStep(120);
+        scroller.scrollTop = nextTop;
+        await waitScrollStep(SCROLL_STEP_WAIT_MS);
         if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
           return false;
         }
-        const found = findConnectedItemMatch(item);
+        const found = findConnectedItemMatch(item, query);
         if (found?.el) {
-          closeSearch();
           locateElementWithHighlight(found.el, query);
           return true;
         }
@@ -887,7 +1128,7 @@ export function createDesktopNavigatorController({
       return false;
     }
 
-    // 3) 仍不在 DOM（已被折叠）：在浮层内就地展开完整原文（含高亮 + 复制 + 加批注）
+    // 3) 滚到顶仍不在 DOM（已被折叠）：轻开浮层展开该条完整原文并提示
     if (!modalOpen) {
       openSearch('current');
     }
@@ -929,89 +1170,80 @@ export function createDesktopNavigatorController({
       }
       .nav-rail {
         position: fixed;
-        right: 20px;
+        right: 10px;
         top: 50%;
-        transform: translateY(-50%);
-        width: 36px;
+        transform: translateY(-50%) translateX(4px);
+        width: 24px;
         max-height: 62vh;
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 7px;
-        padding: 8px 5px;
-        border-radius: 9999px;
-        border: 1px solid rgba(134, 142, 154, 0.34);
-        background: linear-gradient(165deg, rgba(255, 255, 255, 0.62) 0%, rgba(244, 247, 252, 0.36) 100%);
-        backdrop-filter: blur(14px) saturate(180%);
-        -webkit-backdrop-filter: blur(14px) saturate(180%);
-        box-shadow: 0 10px 28px -10px rgba(15, 23, 42, 0.20), 0 2px 8px rgba(15, 23, 42, 0.06), inset 0 1px 1.2px rgba(255, 255, 255, 0.92);
+        gap: 6px;
+        padding: 6px 0;
+        border-radius: 0;
+        border: none;
+        background: transparent;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        box-shadow: none;
         box-sizing: border-box;
         z-index: 2147483635;
         user-select: none;
-        transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.32, 0.72, 0, 1);
-        pointer-events: auto;
-      }
-      .nav-rail.is-dark {
-        border-color: rgba(186, 194, 206, 0.26);
-        background: linear-gradient(165deg, rgba(42, 47, 58, 0.62) 0%, rgba(24, 28, 36, 0.44) 100%);
-        box-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.56), inset 0 1px 1px rgba(255, 255, 255, 0.22);
-      }
-      .nav-rail.is-hidden {
         opacity: 0;
         pointer-events: none;
-        transform: translateY(-50%) translateX(8px);
+        transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.32, 0.72, 0, 1);
+      }
+      .nav-rail.is-revealed {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(-50%) translateX(0);
+      }
+      .nav-rail.is-hidden {
+        opacity: 0 !important;
+        pointer-events: none !important;
+        transform: translateY(-50%) translateX(6px);
       }
       .nav-search-btn {
-        width: 26px;
-        height: 26px;
+        display: none;
+        width: 22px;
+        height: 22px;
         border-radius: 9999px;
-        border: 1px solid rgba(128, 136, 148, 0.30);
-        background: linear-gradient(160deg, rgba(255, 255, 255, 0.72) 0%, rgba(244, 247, 252, 0.44) 100%);
-        color: rgba(30, 41, 59, 0.84);
-        display: inline-flex;
+        border: none;
+        background: transparent;
+        color: rgba(100, 116, 139, 0.72);
         align-items: center;
         justify-content: center;
         cursor: pointer;
         padding: 0;
-        box-shadow: 0 3px 10px -4px rgba(15, 23, 42, 0.16), inset 0 1px 1px rgba(255, 255, 255, 0.92);
-        transition: transform 0.18s ease, border-color 0.18s ease, color 0.18s ease, background 0.18s ease;
+        box-shadow: none;
+        transition: background 0.16s ease, color 0.16s ease, transform 0.16s ease;
         flex-shrink: 0;
+      }
+      .nav-rail.needs-fallback-search .nav-search-btn {
+        display: inline-flex;
       }
       .nav-search-btn:hover {
         transform: scale(1.08);
-        border-color: rgba(10, 122, 255, 0.55);
+        background: rgba(15, 23, 42, 0.08);
         color: #0A7AFF;
       }
       .nav-rail.is-dark .nav-search-btn {
-        border-color: rgba(186, 194, 206, 0.28);
-        background: linear-gradient(160deg, rgba(58, 65, 80, 0.64) 0%, rgba(32, 37, 48, 0.48) 100%);
-        color: rgba(235, 240, 248, 0.88);
-        box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.52), inset 0 1px 1px rgba(255, 255, 255, 0.24);
+        color: rgba(203, 213, 225, 0.72);
       }
       .nav-rail.is-dark .nav-search-btn:hover {
-        border-color: rgba(100, 210, 255, 0.65);
+        background: rgba(255, 255, 255, 0.14);
         color: #64D2FF;
       }
-      .nav-rail-divider {
-        width: 16px;
-        height: 1px;
-        border-radius: 9999px;
-        background: rgba(100, 116, 139, 0.24);
-        flex-shrink: 0;
-      }
-      .nav-rail.is-dark .nav-rail-divider {
-        background: rgba(203, 213, 225, 0.20);
-      }
       .nav-ticks {
-        width: 26px;
-        max-height: calc(62vh - 54px);
+        width: 24px;
+        max-height: calc(62vh - 32px);
         overflow-y: auto;
         overflow-x: visible;
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 6px;
-        padding: 3px 0;
+        padding: 2px 0;
         scrollbar-width: none;
       }
       .nav-ticks::-webkit-scrollbar {
@@ -1032,10 +1264,10 @@ export function createDesktopNavigatorController({
       }
       .nav-tick-bar {
         display: block;
-        width: 10px;
-        height: 3.5px;
+        width: 8px;
+        height: 2.5px;
         border-radius: 9999px;
-        background: rgba(100, 116, 139, 0.46);
+        background: rgba(100, 116, 139, 0.42);
         transition: width 0.2s cubic-bezier(0.32, 0.72, 0, 1), height 0.2s ease, background 0.18s ease, opacity 0.18s ease, box-shadow 0.2s ease;
       }
       .nav-rail.is-dark .nav-tick-bar {
@@ -1045,7 +1277,7 @@ export function createDesktopNavigatorController({
         opacity: 0.45;
       }
       .nav-tick:hover .nav-tick-bar {
-        width: 15px;
+        width: 14px;
         opacity: 1;
         background: rgba(10, 122, 255, 0.80);
       }
@@ -1054,16 +1286,16 @@ export function createDesktopNavigatorController({
         background: rgba(100, 210, 255, 0.88);
       }
       .nav-tick.is-active .nav-tick-bar {
-        width: 18px;
-        height: 5px;
+        width: 16px;
+        height: 3.5px;
         opacity: 1;
         background: #0A7AFF;
-        box-shadow: 0 0 0 3px rgba(10, 122, 255, 0.18);
+        box-shadow: 0 0 0 2.5px rgba(10, 122, 255, 0.18);
       }
       .nav-rail.is-dark .nav-tick.is-active .nav-tick-bar {
         opacity: 1;
         background: #64D2FF;
-        box-shadow: 0 0 0 3px rgba(100, 210, 255, 0.22);
+        box-shadow: 0 0 0 2.5px rgba(100, 210, 255, 0.22);
       }
       .nav-tick.is-starred .nav-tick-bar {
         background: #F59E0B;
@@ -1071,11 +1303,11 @@ export function createDesktopNavigatorController({
       }
       .nav-tick.is-starred.is-active .nav-tick-bar {
         background: #F59E0B;
-        box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.34);
+        box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.34);
       }
       .nav-preview {
         position: fixed;
-        right: 64px;
+        right: 40px;
         top: 50%;
         width: 248px;
         padding: 10px 12px;
@@ -1149,7 +1381,7 @@ export function createDesktopNavigatorController({
       }
       .nav-toast {
         position: fixed;
-        right: 66px;
+        right: 44px;
         bottom: 58px;
         padding: 6px 12px;
         border-radius: 9999px;
@@ -1781,26 +2013,187 @@ export function createDesktopNavigatorController({
         animation: agNavBluePulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) 1 !important;
       }
       ::highlight(${KEYWORD_HL_NAME}) {
-        background-color: rgba(255, 200, 40, 0.58);
-        color: inherit;
-        border-radius: 3px;
+        background-color: #ffe066;
+        color: #111827;
       }
       html[${DARK_ROOT_ATTR}="1"] ::highlight(${KEYWORD_HL_NAME}) {
-        background-color: rgba(250, 204, 21, 0.45);
-        color: inherit;
+        background-color: #facc15;
+        color: #0f172a;
+      }
+      [${HL_LAYER_ATTR}="1"] {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 2147483630;
+        overflow: hidden;
+      }
+      .ag-nav-hl-rect {
+        position: fixed;
+        pointer-events: none;
+        box-sizing: border-box;
+        border-radius: 4px;
+        background: rgba(255, 204, 0, 0.42);
+        border: 1px solid rgba(245, 158, 11, 0.65);
+      }
+      html[${DARK_ROOT_ATTR}="1"] .ag-nav-hl-rect {
+        background: rgba(250, 204, 21, 0.36);
+        border: 1px solid rgba(250, 204, 21, 0.72);
+      }
+      [${TRIGGER_ATTR}="1"] {
+        width: 26px;
+        height: 26px;
+        border-radius: 9999px;
+        border: none;
+        background: transparent;
+        color: rgba(51, 65, 85, 0.72);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        margin: 0 2px;
+        flex-shrink: 0;
+        cursor: pointer;
+        transition: background-color 0.15s ease, color 0.15s ease;
+      }
+      [${TRIGGER_ATTR}="1"]:hover {
+        background: rgba(15, 23, 42, 0.07);
+        color: #0A7AFF;
+      }
+      html[${DARK_ROOT_ATTR}="1"] [${TRIGGER_ATTR}="1"] {
+        color: rgba(226, 232, 240, 0.72);
+      }
+      html[${DARK_ROOT_ATTR}="1"] [${TRIGGER_ATTR}="1"]:hover {
+        background: rgba(255, 255, 255, 0.12);
+        color: #64D2FF;
       }
     `;
     document.head.appendChild(style);
     styleEl = style;
   }
 
+  function isElementVisibleForTrigger(el) {
+    if (!el || el.isConnected === false) return false;
+    try {
+      if (typeof el.checkVisibility === 'function') {
+        if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+      }
+      if (typeof el.getBoundingClientRect === 'function') {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 40 && rect.height > 12;
+      }
+      return true;
+    } catch {
+      return true;
+    }
+  }
+
+  function findMainComposerFooter() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
+    const candidates = document.querySelectorAll('.agy-composer-footer');
+    let fallback = null;
+    for (const footer of candidates) {
+      if (footer.closest?.(NON_MAIN_COMPOSER_SELECTOR)) continue;
+      if (isElementVisibleForTrigger(footer)) return footer;
+      if (!fallback) fallback = footer;
+    }
+    return fallback;
+  }
+
+  function cancelRailHide() {
+    if (railHideTimer) {
+      clearTimeout(railHideTimer);
+      railHideTimer = null;
+    }
+  }
+
+  function setRailRevealed(revealed) {
+    const next = Boolean(revealed);
+    isRailRevealed = next;
+    railRoot?.classList?.toggle?.('is-revealed', next);
+  }
+
+  function scheduleRailHide() {
+    cancelRailHide();
+    railHideTimer = setTimeout(() => {
+      railHideTimer = null;
+      if (!isPointerOverRail && !isPointerInEdge && !hoveredNodeId) {
+        setRailRevealed(false);
+      }
+    }, EDGE_HIDE_DELAY_MS);
+  }
+
+  function mountFooterTrigger() {
+    if (!mounted || typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return false;
+    }
+    const footer = findMainComposerFooter();
+    if (!footer) {
+      if (triggerBtn) {
+        try {
+          triggerBtn.remove?.();
+        } catch {}
+        triggerBtn = null;
+      }
+      triggerFooter = null;
+      railRoot?.classList?.toggle?.('needs-fallback-search', true);
+      return false;
+    }
+    if (triggerBtn && triggerBtn.isConnected !== false && triggerFooter === footer) {
+      triggerBtn.style.display = enabled ? 'inline-flex' : 'none';
+      railRoot?.classList?.toggle?.('needs-fallback-search', false);
+      return true;
+    }
+
+    try {
+      const stale = document.querySelectorAll?.(`[${TRIGGER_ATTR}="1"]`) || [];
+      for (const el of stale) el.remove?.();
+    } catch {}
+
+    triggerFooter = footer;
+    triggerBtn = document.createElement('button');
+    triggerBtn.type = 'button';
+    triggerBtn.setAttribute(TRIGGER_ATTR, '1');
+    triggerBtn.setAttribute('data-ag-zh-ui', '1');
+    triggerBtn.setAttribute('translate', 'no');
+    triggerBtn.setAttribute('aria-label', getTextLabels().searchTip);
+    triggerBtn.setAttribute('title', getTextLabels().searchTip);
+    triggerBtn.style.display = enabled ? 'inline-flex' : 'none';
+    triggerBtn.innerHTML =
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.2" y2="16.2"></line></svg>';
+    triggerBtn.addEventListener('click', (e) => {
+      e.stopPropagation?.();
+      openSearch('current');
+    });
+
+    const rightGroup =
+      footer.children && footer.children.length >= 2
+        ? footer.lastElementChild || footer.children[footer.children.length - 1]
+        : null;
+    if (rightGroup && rightGroup.nodeType === 1 && typeof rightGroup.insertBefore === 'function') {
+      const hudHost = rightGroup.querySelector?.('[data-ag-hud-host="1"]');
+      if (hudHost && hudHost.parentElement === rightGroup) {
+        rightGroup.insertBefore(triggerBtn, hudHost);
+      } else {
+        rightGroup.insertBefore(triggerBtn, rightGroup.firstChild || null);
+      }
+    } else {
+      footer.appendChild(triggerBtn);
+    }
+
+    railRoot?.classList?.toggle?.('needs-fallback-search', false);
+    return true;
+  }
+
   function mountDom() {
     if (!document.body || typeof document.createElement !== 'function') return;
-    if (railHost && railHost.isConnected && modalHost && modalHost.isConnected) return;
+    if (railHost && railHost.isConnected && modalHost && modalHost.isConnected) {
+      mountFooterTrigger();
+      return;
+    }
 
     ensureFlashStyle();
 
-    // 1. 时间轴 Host (Shadow DOM)
+    // 1. 时间轴 Host (Shadow DOM) —— 无底座裸刻度，边缘悬停隐现
     railHost = document.createElement('div');
     railHost.setAttribute(RAIL_ATTR, '1');
     railHost.setAttribute('data-ag-zh-ui', '1');
@@ -1820,7 +2213,17 @@ export function createDesktopNavigatorController({
 
     railRoot = document.createElement('div');
     railRoot.className = 'nav-rail';
+    railRoot.addEventListener('mouseenter', () => {
+      isPointerOverRail = true;
+      cancelRailHide();
+      if (enabled && !isAnnotatorPanelOpen?.()) setRailRevealed(true);
+    });
+    railRoot.addEventListener('mouseleave', () => {
+      isPointerOverRail = false;
+      scheduleRailHide();
+    });
 
+    // 兜底放大镜：仅在找不到 .agy-composer-footer 时随边缘热区显现
     railSearchBtn = document.createElement('button');
     railSearchBtn.type = 'button';
     railSearchBtn.className = 'nav-search-btn';
@@ -1833,20 +2236,24 @@ export function createDesktopNavigatorController({
       openSearch('current');
     });
 
-    const railDivider = document.createElement('div');
-    railDivider.className = 'nav-rail-divider';
-
     railTicksEl = document.createElement('div');
     railTicksEl.className = 'nav-ticks';
 
     previewEl = document.createElement('div');
     previewEl.className = 'nav-preview';
+    previewEl.addEventListener('mouseenter', () => {
+      isPointerOverRail = true;
+      cancelRailHide();
+    });
+    previewEl.addEventListener('mouseleave', () => {
+      isPointerOverRail = false;
+      scheduleRailHide();
+    });
 
     toastEl = document.createElement('div');
     toastEl.className = 'nav-toast';
 
     railRoot.appendChild(railSearchBtn);
-    railRoot.appendChild(railDivider);
     railRoot.appendChild(railTicksEl);
     railShadow.appendChild(railRoot);
     railShadow.appendChild(previewEl);
@@ -1989,6 +2396,7 @@ export function createDesktopNavigatorController({
     syncTheme();
     updateLocalizedStaticTexts();
     renderFilters();
+    mountFooterTrigger();
   }
 
   function updateShortcutButtonText() {
@@ -2002,6 +2410,10 @@ export function createDesktopNavigatorController({
     if (railSearchBtn) {
       railSearchBtn.setAttribute('aria-label', t.searchTip);
       railSearchBtn.setAttribute('title', t.searchTip);
+    }
+    if (triggerBtn) {
+      triggerBtn.setAttribute('aria-label', t.searchTip);
+      triggerBtn.setAttribute('title', t.searchTip);
     }
   }
 
@@ -2126,6 +2538,7 @@ export function createDesktopNavigatorController({
 
   function syncLayout() {
     clearHistoryIfConversationChanged();
+    mountFooterTrigger();
     if (!railRoot) return;
     let hideByAnnot = false;
     try {
@@ -2136,6 +2549,10 @@ export function createDesktopNavigatorController({
     const shouldHide = !enabled || hideByAnnot;
     railRoot.classList?.toggle?.('is-hidden', shouldHide);
     if (shouldHide) {
+      cancelRailHide();
+      isPointerOverRail = false;
+      isPointerInEdge = false;
+      setRailRevealed(false);
       previewEl?.classList?.remove?.('is-visible');
       hoveredNodeId = null;
     }
@@ -2846,6 +3263,32 @@ export function createDesktopNavigatorController({
     }
   }
 
+  function onGlobalMouseMove(e) {
+    if (!enabled || !mounted || !railRoot) return;
+    let hideByAnnot = false;
+    try {
+      hideByAnnot = Boolean(isAnnotatorPanelOpen?.());
+    } catch {
+      hideByAnnot = false;
+    }
+    if (hideByAnnot) {
+      cancelRailHide();
+      setRailRevealed(false);
+      return;
+    }
+    const vw = Number(window.innerWidth) || 0;
+    const clientX = Number(e?.clientX);
+    if (!(vw > 0) || !Number.isFinite(clientX)) return;
+    const inEdge = vw - clientX <= EDGE_REVEAL_PX;
+    isPointerInEdge = inEdge;
+    if (inEdge || isPointerOverRail) {
+      cancelRailHide();
+      setRailRevealed(true);
+    } else if (isRailRevealed) {
+      scheduleRailHide();
+    }
+  }
+
   function onViewportScroll() {
     if (!enabled || !mounted) return;
     if (scrollRaf) return;
@@ -2860,6 +3303,9 @@ export function createDesktopNavigatorController({
         activeUserIndex = nextIdx;
         updateActiveTickVisual();
       }
+      if (activeHighlightRanges.length > 0) {
+        renderHighlightOverlayRects();
+      }
     });
   }
 
@@ -2867,6 +3313,9 @@ export function createDesktopNavigatorController({
     if (!enabled || !mounted) return;
     syncLayout();
     onViewportScroll();
+    if (activeHighlightRanges.length > 0) {
+      renderHighlightOverlayRects();
+    }
   }
 
   function scheduleRefresh() {
@@ -2875,6 +3324,7 @@ export function createDesktopNavigatorController({
       refreshTimer = null;
       if (!mounted) return;
       clearHistoryIfConversationChanged(resolveConversationId());
+      mountFooterTrigger();
       collectCurrentMessages();
       activeUserIndex = computeActiveUserIndex();
       renderRail();
@@ -3076,9 +3526,16 @@ export function createDesktopNavigatorController({
     if (!enabled) {
       closeSearch();
       hidePreview();
+      cancelRailHide();
+      isPointerInEdge = false;
+      isPointerOverRail = false;
+      setRailRevealed(false);
     } else if (mounted) {
       collectCurrentMessages();
       renderRail();
+    }
+    if (triggerBtn) {
+      triggerBtn.style.display = enabled ? 'inline-flex' : 'none';
     }
     syncLayout();
   }
@@ -3105,6 +3562,7 @@ export function createDesktopNavigatorController({
     window.addEventListener?.('scroll', onViewportScroll, true);
     window.addEventListener?.('resize', onViewportResize);
     document.addEventListener?.('keydown', onGlobalKeyDown, true);
+    document.addEventListener?.('mousemove', onGlobalMouseMove, true);
   }
 
   function cleanup() {
@@ -3127,6 +3585,7 @@ export function createDesktopNavigatorController({
       clearTimeout(longPressTimer);
       longPressTimer = null;
     }
+    cancelRailHide();
     cancelPendingScrollSteps();
     clearKeywordHighlights();
     clearFlash();
@@ -3135,12 +3594,15 @@ export function createDesktopNavigatorController({
       window.removeEventListener?.('scroll', onViewportScroll, true);
       window.removeEventListener?.('resize', onViewportResize);
       document.removeEventListener?.('keydown', onGlobalKeyDown, true);
+      document.removeEventListener?.('mousemove', onGlobalMouseMove, true);
     } catch {}
 
     try {
       document.documentElement?.removeAttribute?.(DARK_ROOT_ATTR);
       railHost?.remove?.();
       modalHost?.remove?.();
+      triggerBtn?.remove?.();
+      hlLayerEl?.remove?.();
       styleEl?.remove?.();
     } catch {}
 
@@ -3148,6 +3610,9 @@ export function createDesktopNavigatorController({
     modalOpen = false;
     recordingShortcut = false;
     expandedItemId = null;
+    isRailRevealed = false;
+    isPointerInEdge = false;
+    isPointerOverRail = false;
     railHost = null;
     railShadow = null;
     railRoot = null;
@@ -3155,6 +3620,9 @@ export function createDesktopNavigatorController({
     railTicksEl = null;
     previewEl = null;
     toastEl = null;
+    triggerBtn = null;
+    triggerFooter = null;
+    hlLayerEl = null;
     modalHost = null;
     modalShadow = null;
     modalRoot = null;
