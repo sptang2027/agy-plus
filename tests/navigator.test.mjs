@@ -2268,7 +2268,7 @@ test('修复回归 2：底栏放大镜挂载、跨子节点高亮、双保险浮
         assert.ok(hlRuleMatch, '应注入合规 ::highlight(ag-nav-keyword) 规则');
         assert.ok(!hlRuleMatch[1].includes('border-radius'), '::highlight 规则禁止包含 border-radius');
         assert.ok(!hlRuleMatch[1].includes('color: inherit'), '::highlight 规则禁止使用 color: inherit');
-        assert.ok(hlRuleMatch[1].includes('#ffe066') && hlRuleMatch[1].includes('#111827'));
+        assert.ok(hlRuleMatch[1].includes('#fde047') && hlRuleMatch[1].includes('#111827'));
 
         // 3) 点击底栏放大镜打开浮层，检索 Markdown 归档条目（对应跨节点 DOM）并点击定位
         ctrl.updateProjectHistory({
@@ -2340,4 +2340,1149 @@ test('修复回归 2：底栏放大镜挂载、跨子节点高亮、双保险浮
     if (prevNodeFilter) Object.defineProperty(globalThis, 'NodeFilter', prevNodeFilter);
     else delete globalThis.NodeFilter;
   }
+});
+
+test('定位修复 1：早期未进 DOM 条目搜关键词绝不误匹配到仅含同关键词的无关消息', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-no-false-match' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const unrelatedAi = env.doc.createElement('div');
+  unrelatedAi.setAttribute('data-testid', 'planner-response-text');
+  unrelatedAi.textContent = '无关消息：我只是随口提了一句分页加载';
+  convView.appendChild(unrelatedAi);
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-no-false-match',
+    });
+
+    try {
+      ctrl.start();
+      ctrl.updateProjectHistory({
+        status: 'ok',
+        revision: 'proj-fm',
+        projectLabel: 'FM',
+        itemCount: 0,
+        items: [],
+        current: {
+          status: 'ok',
+          revision: 'cur-fm',
+          itemCount: 1,
+          compactedCount: 1,
+          items: [
+            {
+              id: 'early-target-fm',
+              idx: 0,
+              role: 'assistant',
+              text: '早期压缩前记录：关于时间轴分页加载的架构决策详情说明与验收标准',
+              beforeCompact: true,
+            },
+          ],
+        },
+      });
+
+      ctrl.openSearch('current');
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      const modalRoot = modalHost.shadowRoot.querySelector('.nav-modal-wrap');
+      const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+      input.value = '分页加载';
+      input.dispatchEvent({ type: 'input', target: input });
+
+      const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(cards.length, 2);
+      const earlyCard = cards.find((c) => c.querySelector('.nav-early-badge'));
+      assert.ok(earlyCard, '应找到早期未进 DOM 卡片');
+
+      earlyCard.querySelectorAll('.nav-act-btn')[0].click();
+      await new Promise((r) => setTimeout(r, 80));
+
+      assert.equal(unrelatedAi.scrolledIntoView, false, '绝不得误滚到仅含同关键词的无关消息');
+      assert.equal(unrelatedAi.getAttribute('data-ag-nav-flash'), null, '绝不得误高亮无关消息');
+      assert.equal(modalRoot.classList.contains('is-open'), true, '未进 DOM 时应保持弹窗打开并原地展开');
+      const expView = modalHost.shadowRoot.querySelector('.nav-expanded-view');
+      assert.ok(expView, '应在原弹窗内展开早期条目全文');
+      assert.ok(expView.textContent.includes('关于时间轴分页加载的架构决策详情说明与验收标准'));
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+});
+
+test('定位修复 2：存在 load-older-messages-button 时弹窗保持打开并显示“定位中…”，加载命中后仅关闭一次并高亮', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-load-older' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+
+  // 可滚动容器包裹 conversation-view
+  const scroller = env.doc.createElement('div');
+  scroller.scrollHeight = 2600;
+  scroller.clientHeight = 600;
+  scroller.scrollTop = 1800;
+  const scrollToCalls = [];
+  scroller.scrollTo = (opts) => {
+    scrollToCalls.push(opts);
+    if (opts && Number.isFinite(opts.top)) scroller.scrollTop = opts.top;
+  };
+  scroller.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1200, bottom: 600, width: 1200, height: 600 });
+  env.body.appendChild(scroller);
+  scroller.appendChild(convView);
+
+  const loadBtn = env.doc.createElement('button');
+  loadBtn.setAttribute('data-testid', 'load-older-messages-button');
+  loadBtn.setAttribute('aria-label', 'Load older (2 pages left)');
+  let clickCount = 0;
+  let targetEl = null;
+
+  loadBtn.addEventListener('click', () => {
+    clickCount += 1;
+    if (clickCount === 1) {
+      const olderOther = env.doc.createElement('div');
+      olderOther.setAttribute('data-testid', 'user-message-content');
+      olderOther.textContent = '更早的第一批无关消息';
+      convView.insertBefore(olderOther, convView.firstChild);
+      loadBtn.setAttribute('aria-label', 'Load older (1 page left)');
+    } else if (clickCount === 2) {
+      targetEl = env.doc.createElement('div');
+      targetEl.setAttribute('data-testid', 'user-message-content');
+      targetEl.textContent = '这是第二页才加载出来的目标指令，包含特殊锚点词';
+      convView.insertBefore(targetEl, convView.firstChild);
+      loadBtn.remove();
+    }
+  });
+  convView.insertBefore(loadBtn, convView.firstChild);
+
+  const prevCss = Object.getOwnPropertyDescriptor(globalThis, 'CSS');
+  const prevHighlight = Object.getOwnPropertyDescriptor(globalThis, 'Highlight');
+  const prevNodeFilter = Object.getOwnPropertyDescriptor(globalThis, 'NodeFilter');
+  const highlightMap = new Map();
+  class FakeHighlight {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  }
+  const targetTextNode = {
+    nodeType: 3,
+    nodeValue: '这是第二页才加载出来的目标指令，包含特殊锚点词',
+    isConnected: true,
+    get parentElement() {
+      return targetEl;
+    },
+  };
+  env.doc.createTreeWalker = (root) => {
+    const nodes = root && root === targetEl ? [targetTextNode] : [];
+    let i = 0;
+    return { nextNode: () => (i < nodes.length ? nodes[i++] : null) };
+  };
+  env.doc.createRange = () => ({
+    startContainer: null,
+    startOffset: 0,
+    endContainer: null,
+    endOffset: 0,
+    setStart(node, off) {
+      this.startContainer = node;
+      this.startOffset = off;
+    },
+    setEnd(node, off) {
+      this.endContainer = node;
+      this.endOffset = off;
+    },
+    getBoundingClientRect() {
+      return { left: 120, top: 250, right: 260, bottom: 274, width: 140, height: 24 };
+    },
+    getClientRects() {
+      return [{ left: 120, top: 250, right: 260, bottom: 274, width: 140, height: 24 }];
+    },
+  });
+  Object.defineProperty(globalThis, 'CSS', { value: { highlights: highlightMap }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Highlight', { value: FakeHighlight, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'NodeFilter', { value: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 }, configurable: true, writable: true });
+
+  try {
+    await withNavigatorGlobals(env, async () => {
+      const ctrl = createDesktopNavigatorController({
+        detectDarkTheme: () => false,
+        getLang: () => 'zh',
+        isEnabled: true,
+        getConversationId: () => 'conv-load-older',
+      });
+
+      try {
+        ctrl.start();
+        ctrl.updateProjectHistory({
+          status: 'ok',
+          revision: 'proj-lo',
+          projectLabel: 'LO',
+          itemCount: 0,
+          items: [],
+          current: {
+            status: 'ok',
+            revision: 'cur-lo',
+            itemCount: 1,
+            compactedCount: 1,
+            items: [
+              {
+                id: 'paged-target-1',
+                idx: 0,
+                role: 'user',
+                text: '这是第二页才加载出来的目标指令，包含特殊锚点词',
+                beforeCompact: true,
+              },
+            ],
+          },
+        });
+
+        ctrl.openSearch('current');
+        const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+        const modalRoot = modalHost.shadowRoot.querySelector('.nav-modal-wrap');
+        let closeTransitions = 0;
+        const origRemove = modalRoot.classList.remove.bind(modalRoot.classList);
+        modalRoot.classList.remove = (...cls) => {
+          if (cls.includes('is-open') && modalRoot.classList.contains('is-open')) {
+            closeTransitions += 1;
+          }
+          return origRemove(...cls);
+        };
+
+        const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+        input.value = '特殊锚点词';
+        input.dispatchEvent({ type: 'input', target: input });
+        const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+        assert.equal(cards.length, 1);
+
+        // 点击「定位」
+        cards[0].querySelectorAll('.nav-act-btn')[0].click();
+
+        // 定位进行中：弹窗保持打开，按钮文案为「定位中…」且禁用
+        assert.equal(modalRoot.classList.contains('is-open'), true, '加载分页期间弹窗必须保持打开不闪动');
+        const locatingBtn = modalHost.shadowRoot.querySelectorAll('.nav-item')[0].querySelectorAll('.nav-act-btn')[0];
+        assert.equal(locatingBtn.textContent, '定位中…');
+        assert.equal(locatingBtn.disabled, true);
+
+        // 触发 DOM mutation 刷新，验证 locating 期间不会跳过保护重绘搞乱按钮
+        ctrl.onDomMutations([{ type: 'childList', target: convView }]);
+
+        // 等待两轮分页加载完成（每轮约 60ms）
+        await new Promise((r) => setTimeout(r, 320));
+
+        assert.equal(clickCount, 2, '应连续点击分页按钮 2 次直至目标进入 DOM');
+        assert.equal(closeTransitions, 1, '命中后应仅关闭一次弹窗');
+        assert.equal(modalRoot.classList.contains('is-open'), false);
+        assert.ok(targetEl, '目标元素应已被加载进 DOM');
+        assert.equal(targetEl.getAttribute('data-ag-nav-flash'), '1');
+        assert.ok(scrollToCalls.some((c) => c?.behavior === 'instant'), '加载后跳转应使用 instant 立即落位');
+        assert.ok(highlightMap.has('ag-nav-keyword'), '命中后应注册 CSS.highlights');
+        const hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+        assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-rect').length, 1);
+      } finally {
+        ctrl.cleanup();
+      }
+    });
+  } finally {
+    if (prevCss) Object.defineProperty(globalThis, 'CSS', prevCss);
+    else delete globalThis.CSS;
+    if (prevHighlight) Object.defineProperty(globalThis, 'Highlight', prevHighlight);
+    else delete globalThis.Highlight;
+    if (prevNodeFilter) Object.defineProperty(globalThis, 'NodeFilter', prevNodeFilter);
+    else delete globalThis.NodeFilter;
+  }
+});
+
+test('定位修复 3：找不到目标且无分页按钮或分页耗尽时，弹窗不关闭重开且恢复 scroller.scrollTop', async () => {
+  // 3a: 无分页按钮，向上滚动后找不到目标
+  {
+    const env = createNavigatorMiniDom({ convId: 'conv-miss-nobtn' });
+    const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+    const scroller = env.doc.createElement('div');
+    scroller.scrollHeight = 2000;
+    scroller.clientHeight = 600;
+    scroller.scrollTop = 1200;
+    env.body.appendChild(scroller);
+    scroller.appendChild(convView);
+
+    await withNavigatorGlobals(env, async () => {
+      const ctrl = createDesktopNavigatorController({
+        detectDarkTheme: () => false,
+        getLang: () => 'zh',
+        isEnabled: true,
+        getConversationId: () => 'conv-miss-nobtn',
+      });
+      try {
+        ctrl.start();
+        ctrl.updateProjectHistory({
+          status: 'ok',
+          revision: 'proj-mn',
+          projectLabel: 'MN',
+          itemCount: 0,
+          items: [],
+          current: {
+            status: 'ok',
+            revision: 'cur-mn',
+            itemCount: 1,
+            compactedCount: 1,
+            items: [{ id: 'missing-1', idx: 0, role: 'user', text: '完全找不到的早期归档消息正文', beforeCompact: true }],
+          },
+        });
+        ctrl.openSearch('current');
+        const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+        const modalRoot = modalHost.shadowRoot.querySelector('.nav-modal-wrap');
+        let closeCount = 0;
+        let openCount = 0;
+        const origRemove = modalRoot.classList.remove.bind(modalRoot.classList);
+        const origAdd = modalRoot.classList.add.bind(modalRoot.classList);
+        modalRoot.classList.remove = (...cls) => {
+          if (cls.includes('is-open')) closeCount += 1;
+          return origRemove(...cls);
+        };
+        modalRoot.classList.add = (...cls) => {
+          if (cls.includes('is-open')) openCount += 1;
+          return origAdd(...cls);
+        };
+
+        const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+        input.value = '完全找不到';
+        input.dispatchEvent({ type: 'input', target: input });
+        modalHost.shadowRoot.querySelectorAll('.nav-item')[0].querySelectorAll('.nav-act-btn')[0].click();
+
+        await new Promise((r) => setTimeout(r, 300));
+        assert.equal(closeCount, 0, '无分页按钮找不到时弹窗绝不得关闭');
+        assert.equal(openCount, 0, '弹窗原本打开时不得重复触发打开');
+        assert.equal(modalRoot.classList.contains('is-open'), true);
+        assert.equal(scroller.scrollTop, 1200, '找不到目标时应恢复 scroller.scrollTop');
+        assert.ok(modalHost.shadowRoot.querySelector('.nav-expanded-view'), '应在原弹窗展开全文');
+        const toast = modalHost.shadowRoot.querySelector('.nav-modal-toast');
+        assert.ok(toast.textContent.includes('已为你展开全文'));
+      } finally {
+        ctrl.cleanup();
+      }
+    });
+  }
+
+  // 3b: 有分页按钮但点击后无变化（耗尽/失灵），自动退出并恢复滚动位置与展开全文
+  {
+    const env = createNavigatorMiniDom({ convId: 'conv-miss-exhaust' });
+    const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+    const scroller = env.doc.createElement('div');
+    scroller.scrollHeight = 1800;
+    scroller.clientHeight = 600;
+    scroller.scrollTop = 900;
+    env.body.appendChild(scroller);
+    scroller.appendChild(convView);
+
+    const loadBtn = env.doc.createElement('button');
+    loadBtn.setAttribute('data-testid', 'load-older-messages-button');
+    let btnClicks = 0;
+    loadBtn.addEventListener('click', () => {
+      btnClicks += 1;
+      scroller.scrollTop = 0; // 模拟分页加载引起滚动位置变化
+    });
+    convView.insertBefore(loadBtn, convView.firstChild);
+
+    await withNavigatorGlobals(env, async () => {
+      const ctrl = createDesktopNavigatorController({
+        detectDarkTheme: () => false,
+        getLang: () => 'zh',
+        isEnabled: true,
+        getConversationId: () => 'conv-miss-exhaust',
+      });
+      try {
+        ctrl.start();
+        ctrl.updateProjectHistory({
+          status: 'ok',
+          revision: 'proj-me',
+          projectLabel: 'ME',
+          itemCount: 0,
+          items: [],
+          current: {
+            status: 'ok',
+            revision: 'cur-me',
+            itemCount: 1,
+            compactedCount: 1,
+            items: [{ id: 'missing-2', idx: 0, role: 'assistant', text: '分页耗尽也找不到的归档条目内容', beforeCompact: true }],
+          },
+        });
+        ctrl.openSearch('current');
+        const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+        const modalRoot = modalHost.shadowRoot.querySelector('.nav-modal-wrap');
+        let closeCount = 0;
+        const origRemove = modalRoot.classList.remove.bind(modalRoot.classList);
+        modalRoot.classList.remove = (...cls) => {
+          if (cls.includes('is-open')) closeCount += 1;
+          return origRemove(...cls);
+        };
+
+        const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+        input.value = '分页耗尽';
+        input.dispatchEvent({ type: 'input', target: input });
+        modalHost.shadowRoot.querySelectorAll('.nav-item')[0].querySelectorAll('.nav-act-btn')[0].click();
+
+        await new Promise((r) => setTimeout(r, 700));
+        assert.equal(btnClicks, 2, '连续 2 次点击无 DOM 变化应提前退出避免死循环');
+        assert.equal(closeCount, 0, '分页耗尽找不到时弹窗绝不得关闭');
+        assert.equal(scroller.scrollTop, 900, '分页耗尽后应恢复 scroller.scrollTop');
+        assert.ok(modalHost.shadowRoot.querySelector('.nav-expanded-view'), '应在原弹窗展开全文');
+      } finally {
+        ctrl.cleanup();
+      }
+    });
+  }
+});
+
+test('定位修复 4：长用户折叠消息命中范围在折叠区外时自动 click 展开，并渲染双保险高亮与溢出裁剪', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-expand-user' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+
+  const longUser = env.doc.createElement('div');
+  longUser.setAttribute('data-testid', 'user-message-content');
+  longUser.className = 'overflow-hidden cursor-pointer';
+  longUser.textContent = '长消息开头内容折叠中直到末尾才出现折叠深处关键词';
+  longUser.scrollHeight = 420;
+  longUser.clientHeight = 120;
+  let expandedClicks = 0;
+  let bubbleBottom = 320;
+  longUser.getBoundingClientRect = () => ({
+    left: 100,
+    top: 200,
+    right: 600,
+    bottom: bubbleBottom,
+    width: 500,
+    height: bubbleBottom - 200,
+  });
+  longUser.addEventListener('click', () => {
+    expandedClicks += 1;
+    longUser.classList.remove('overflow-hidden');
+    longUser.clientHeight = 420;
+    bubbleBottom = 620;
+  });
+  convView.appendChild(longUser);
+
+  const prevCss = Object.getOwnPropertyDescriptor(globalThis, 'CSS');
+  const prevHighlight = Object.getOwnPropertyDescriptor(globalThis, 'Highlight');
+  const prevNodeFilter = Object.getOwnPropertyDescriptor(globalThis, 'NodeFilter');
+  const highlightMap = new Map();
+  class FakeHighlight {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  }
+  const tn = {
+    nodeType: 3,
+    nodeValue: '长消息开头内容折叠中直到末尾才出现折叠深处关键词',
+    isConnected: true,
+    parentElement: longUser,
+  };
+  env.doc.createTreeWalker = (root) => {
+    const nodes = root === longUser ? [tn] : [];
+    let i = 0;
+    return { nextNode: () => (i < nodes.length ? nodes[i++] : null) };
+  };
+  env.doc.createRange = () => ({
+    startContainer: null,
+    startOffset: 0,
+    endContainer: null,
+    endOffset: 0,
+    setStart(node, off) {
+      this.startContainer = node;
+      this.startOffset = off;
+    },
+    setEnd(node, off) {
+      this.endContainer = node;
+      this.endOffset = off;
+    },
+    getBoundingClientRect() {
+      return { left: 120, top: 365, right: 260, bottom: 390, width: 140, height: 25 };
+    },
+    getClientRects() {
+      return [{ left: 120, top: 365, right: 260, bottom: 390, width: 140, height: 25 }];
+    },
+  });
+  Object.defineProperty(globalThis, 'CSS', { value: { highlights: highlightMap }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Highlight', { value: FakeHighlight, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'NodeFilter', { value: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 }, configurable: true, writable: true });
+
+  try {
+    await withNavigatorGlobals(env, async () => {
+      const ctrl = createDesktopNavigatorController({
+        detectDarkTheme: () => false,
+        getLang: () => 'zh',
+        isEnabled: true,
+        getConversationId: () => 'conv-expand-user',
+      });
+      try {
+        ctrl.start();
+
+        // 验证增强后的高亮样式已注入
+        const globalStyle = env.head.querySelector('style[data-ag-nav-style="1"]').textContent;
+        assert.ok(globalStyle.includes('#fde047'), '亮色 ::highlight 应为 #fde047');
+        assert.ok(globalStyle.includes('rgba(250, 204, 21, 0.46)'), '.ag-nav-hl-rect 应使用增强亮黄底色');
+        assert.ok(globalStyle.includes('rgba(234, 88, 12, 0.82)'), '.ag-nav-hl-rect 应使用高对比描边');
+
+        ctrl.openSearch('current');
+        const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+        const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+        input.value = '折叠深处关键词';
+        input.dispatchEvent({ type: 'input', target: input });
+        const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+        assert.equal(cards.length, 1);
+
+        cards[0].querySelectorAll('.nav-act-btn')[0].click();
+        await new Promise((r) => setImmediate(r));
+
+        assert.equal(expandedClicks, 1, '命中范围超出折叠气泡底部时应自动 click 展开');
+        assert.ok(highlightMap.has('ag-nav-keyword'), '展开后应注册 CSS.highlights');
+        const hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+        assert.ok(hlLayer, '应渲染 .ag-nav-hl-rect 浮层容器');
+        assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-rect').length, 1);
+      } finally {
+        ctrl.cleanup();
+      }
+    });
+  } finally {
+    if (prevCss) Object.defineProperty(globalThis, 'CSS', prevCss);
+    else delete globalThis.CSS;
+    if (prevHighlight) Object.defineProperty(globalThis, 'Highlight', prevHighlight);
+    else delete globalThis.Highlight;
+    if (prevNodeFilter) Object.defineProperty(globalThis, 'NodeFilter', prevNodeFilter);
+    else delete globalThis.NodeFilter;
+  }
+});
+
+test('定位体检 1：无搜索词定位（我的提问/AI回复/标星/时间轴刻度）居中滚动、渲染卡片高亮、淡出并清空', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-card-hl' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const scroller = env.doc.createElement('div');
+  scroller.scrollHeight = 2400;
+  scroller.clientHeight = 600;
+  scroller.scrollTop = 100;
+  const scrollToCalls = [];
+  scroller.scrollTo = (opts) => {
+    scrollToCalls.push(opts);
+    if (opts && Number.isFinite(opts.top)) scroller.scrollTop = opts.top;
+  };
+  scroller.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1200, bottom: 600, width: 1200, height: 600 });
+  env.body.appendChild(scroller);
+  scroller.appendChild(convView);
+
+  const rectAtOffset = (baseTop, height) => () => {
+    const top = baseTop - scroller.scrollTop;
+    return { left: 80, top, right: 680, bottom: top + height, width: 600, height };
+  };
+  env.u1.getBoundingClientRect = rectAtOffset(860, 60);
+  env.a1.getBoundingClientRect = rectAtOffset(980, 80);
+  env.u2.getBoundingClientRect = rectAtOffset(1120, 60);
+
+  await withNavigatorGlobals(env, async () => {
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    let fakeId = 1;
+    const scheduled = new Map();
+    globalThis.setTimeout = (fn, delay = 0) => {
+      const id = fakeId++;
+      scheduled.set(id, { fn, delay: Number(delay) });
+      return id;
+    };
+    globalThis.clearTimeout = (id) => {
+      scheduled.delete(id);
+    };
+
+    const runByDelay = (targetDelay) => {
+      const hits = [...scheduled.entries()].filter(([, entry]) => entry.delay === targetDelay);
+      for (const [id, entry] of hits) {
+        scheduled.delete(id);
+        entry.fn();
+      }
+      return hits.length;
+    };
+
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-card-hl',
+    });
+    try {
+      ctrl.start();
+      const globalStyle = env.head.querySelector('style[data-ag-nav-style="1"]').textContent;
+      assert.ok(globalStyle.includes('.ag-nav-hl-card-rect'), '应注入 .ag-nav-hl-card-rect 样式');
+      assert.ok(globalStyle.includes('.is-fading'), '应注入高亮淡出样式');
+      assert.ok(globalStyle.includes('transition: opacity 0.45s ease'), '高亮层应配置 0.45s 淡出过渡');
+
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      const findTabBtn = (label) =>
+        modalHost.shadowRoot.querySelectorAll('.nav-chip').find((b) => b.textContent.includes(label));
+      const findStarOnlyBtn = () =>
+        modalHost.shadowRoot.querySelectorAll('.nav-chip').find((b) => b.classList.contains('is-star'));
+
+      // 先通过时间轴刻度右键给第一条标星供后续「仅看标星」路径验证
+      const railHost = env.body.querySelector('[data-ag-nav-rail="1"]');
+      const initialTicks = railHost.shadowRoot.querySelectorAll('.nav-tick');
+      assert.equal(initialTicks.length, 2);
+      initialTicks[0].dispatchEvent({ type: 'contextmenu', preventDefault() {}, stopPropagation() {} });
+
+      // 1) 「我的提问」无词定位
+      ctrl.openSearch('current');
+      findTabBtn('我的提问').click();
+      scrollToCalls.length = 0;
+      const userCards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(userCards.length, 2);
+      userCards[0].querySelectorAll('.nav-act-btn')[0].click();
+      await Promise.resolve();
+
+      let hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+      assert.ok(scrollToCalls.length >= 1, '我的提问无词定位应触发居中滚动');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length, 1, '应渲染消息块高亮');
+      assert.equal(hlLayer.classList.contains('is-fading'), false);
+      assert.equal(runByDelay(2550), 1, '到期前 450ms 应安排淡出定时器');
+      assert.equal(hlLayer.classList.contains('is-fading'), true, '淡出阶段应添加 .is-fading');
+      assert.equal(runByDelay(3000), 1, '3000ms 到期应安排清空定时器');
+      assert.equal(hlLayer.classList.contains('is-fading'), false, '清空后应移除 .is-fading');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length, 0, '到期后应清空高亮');
+
+      // 2) 「AI 回复」无词定位
+      ctrl.openSearch('current');
+      findTabBtn('全部').click();
+      scrollToCalls.length = 0;
+      const aiCard = modalHost.shadowRoot
+        .querySelectorAll('.nav-item')
+        .find((c) => c.textContent.includes('我已经整理好了发布方案'));
+      assert.ok(aiCard, '应包含 AI 回复条目');
+      aiCard.querySelectorAll('.nav-act-btn')[0].click();
+      await Promise.resolve();
+      hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+      assert.ok(scrollToCalls.length >= 1, 'AI 回复无词定位应居中滚动');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length, 1);
+
+      // 3) 「仅看标星」无词定位
+      ctrl.openSearch('current');
+      findStarOnlyBtn().click();
+      scrollToCalls.length = 0;
+      const starredCards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(starredCards.length, 1);
+      starredCards[0].querySelectorAll('.nav-act-btn')[0].click();
+      await Promise.resolve();
+      hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+      assert.ok(scrollToCalls.length >= 1, '标星无词定位应居中滚动');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length, 1);
+
+      // 4) 时间轴刻度点击定位
+      const ticks = railHost.shadowRoot.querySelectorAll('.nav-tick');
+      assert.equal(ticks.length, 2);
+      scrollToCalls.length = 0;
+      ticks[1].click();
+      hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+      assert.ok(scrollToCalls.length >= 1, '点击时间轴刻度应居中滚动');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length, 1, '点击时间轴刻度应渲染消息块高亮');
+    } finally {
+      ctrl.cleanup();
+      scheduled.clear();
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+    }
+  });
+});
+
+test('定位体检 2：「链接 URL」筛选与搜索词仅匹配 <a href> 时高亮 <a> 与消息块', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-url-hl' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const linkMsg = env.doc.createElement('div');
+  linkMsg.setAttribute('data-testid', 'planner-response-text');
+  linkMsg.textContent = '请查看官方文档入口';
+  const anchor = env.doc.createElement('a');
+  anchor.setAttribute('href', 'https://secret-docs.example.org/deep-guide');
+  anchor.textContent = '文档入口';
+  anchor.getBoundingClientRect = () => ({ left: 160, top: 340, right: 320, bottom: 364, width: 160, height: 24 });
+  linkMsg.getBoundingClientRect = () => ({ left: 100, top: 310, right: 640, bottom: 380, width: 540, height: 70 });
+  linkMsg.appendChild(anchor);
+  convView.appendChild(linkMsg);
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-url-hl',
+    });
+    try {
+      ctrl.start();
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      const findFilterBtn = (label) =>
+        modalHost.shadowRoot.querySelectorAll('.nav-chip').find((b) => b.textContent.includes(label));
+
+      // A) 「链接 URL」筛选无词定位
+      ctrl.openSearch('current');
+      findFilterBtn('链接 URL').click();
+      const urlCard = modalHost.shadowRoot
+        .querySelectorAll('.nav-item')
+        .find((c) => c.textContent.includes('secret-docs.example.org'));
+      assert.ok(urlCard, '链接筛选应命中含 <a href> 的消息');
+      urlCard.querySelectorAll('.nav-act-btn')[0].click();
+      await Promise.resolve();
+
+      let hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length, 1, '应高亮整条消息块');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-rect').length, 1, '应框出 <a> 目标元素');
+
+      // B) 搜索词仅命中 href（纯文本不包含 secret-docs）
+      ctrl.openSearch('current');
+      findFilterBtn('全部').click();
+      const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+      input.value = 'secret-docs';
+      input.dispatchEvent({ type: 'input', target: input });
+      const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(cards.length, 1);
+      cards[0].querySelectorAll('.nav-act-btn')[0].click();
+      await Promise.resolve();
+
+      hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length, 1, '仅 href 命中时应高亮消息块');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-rect').length, 1, '仅 href 命中时应精准框出 <a>');
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+});
+
+test('定位体检 3：跳过装饰小图标，纯图片无文字消息配对、跳转定位并高亮图片与消息块', async () => {
+  // 3a) mergeCurrentConversationItems 纯附件配对：先名称交集（忽略大小写和空白），再同角色顺序配对
+  const mergedPure = mergeCurrentConversationItems(
+    [
+      { id: 'dom-p1', role: 'user', text: '', attachments: [{ name: 'Mockup Final.PNG', kind: 'image' }] },
+      { id: 'dom-p2', role: 'user', text: '', attachments: [{ name: 'diagram.webp', kind: 'image' }] },
+    ],
+    [
+      { id: 'arc-p1', idx: 0, role: 'user', text: '', attachments: [{ name: 'mockupfinal.png', kind: 'image' }], beforeCompact: true },
+      { id: 'arc-p2', idx: 1, role: 'user', text: '', attachments: [{ name: 'other.png', kind: 'image' }], beforeCompact: true },
+    ]
+  );
+  assert.equal(mergedPure.length, 2, '纯附件消息不应重复追加');
+  assert.equal(mergedPure[0].id, 'arc-p1');
+  assert.equal(mergedPure[0].inDom, true);
+  assert.equal(mergedPure[0].userIndex, 1);
+  assert.equal(mergedPure[1].id, 'arc-p2');
+  assert.equal(mergedPure[1].inDom, true);
+  assert.equal(mergedPure[1].userIndex, 2);
+
+  // 3b) 跳过 /symbols-icons/ 小图标与无 alt <= 20 小图标，仅定位纯图片消息并高亮
+  const env = createNavigatorMiniDom({ convId: 'conv-pure-img' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+
+  const iconOnlyMsg = env.doc.createElement('div');
+  iconOnlyMsg.setAttribute('data-testid', 'user-message-content');
+  iconOnlyMsg.textContent = '仅含图标的引用消息';
+  const symIcon = env.doc.createElement('img');
+  symIcon.setAttribute('src', '/assets/symbols-icons/document.svg');
+  iconOnlyMsg.appendChild(symIcon);
+  const tinyIcon = env.doc.createElement('img');
+  tinyIcon.setAttribute('src', 'https://example.com/badge.png');
+  tinyIcon.setAttribute('width', '16');
+  tinyIcon.setAttribute('height', '16');
+  iconOnlyMsg.appendChild(tinyIcon);
+  convView.appendChild(iconOnlyMsg);
+
+  const pureImgMsg = env.doc.createElement('div');
+  pureImgMsg.setAttribute('data-testid', 'user-message-content');
+  const realImg = env.doc.createElement('img');
+  realImg.setAttribute('alt', 'wireframe-v2.png');
+  realImg.setAttribute('src', 'blob:https://127.0.0.1/img-1');
+  realImg.getBoundingClientRect = () => ({ left: 120, top: 320, right: 420, bottom: 520, width: 300, height: 200 });
+  pureImgMsg.getBoundingClientRect = () => ({ left: 100, top: 300, right: 460, bottom: 540, width: 360, height: 240 });
+  pureImgMsg.appendChild(realImg);
+  convView.appendChild(pureImgMsg);
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-pure-img',
+    });
+    try {
+      ctrl.start();
+      ctrl.updateProjectHistory({
+        status: 'ok',
+        revision: 'proj-img',
+        projectLabel: 'IMG',
+        itemCount: 0,
+        items: [],
+        current: {
+          status: 'ok',
+          revision: 'cur-img',
+          itemCount: 1,
+          compactedCount: 0,
+          items: [
+            {
+              id: 'arc-pure-img-1',
+              idx: 10,
+              role: 'user',
+              text: '',
+              attachments: [{ name: 'WIREFRAME-V2.PNG', kind: 'image' }],
+            },
+          ],
+        },
+      });
+
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      ctrl.openSearch('current');
+      const mediaBtn = modalHost.shadowRoot
+        .querySelectorAll('.nav-chip')
+        .find((b) => b.textContent.includes('图片与文件'));
+      mediaBtn.click();
+
+      const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(cards.some((c) => c.textContent.includes('仅含图标的引用消息')), false, '应跳过装饰性小图标');
+      const imgCard = cards.find((c) => c.textContent.includes('wireframe-v2.png'));
+      assert.ok(imgCard, '纯图片消息应出现在「图片与文件」中');
+
+      imgCard.querySelectorAll('.nav-act-btn')[0].click();
+      await Promise.resolve();
+
+      const hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length, 1, '纯图片消息应高亮消息块');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-rect').length, 1, '纯图片消息应框出真实 <img>');
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+});
+
+test('定位体检 4：load-older-messages-button 短暂 disabled 后恢复可用时继续加载并定位', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-transient-disabled' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const scroller = env.doc.createElement('div');
+  scroller.scrollHeight = 2600;
+  scroller.clientHeight = 600;
+  scroller.scrollTop = 1600;
+  scroller.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1200, bottom: 600, width: 1200, height: 600 });
+  env.body.appendChild(scroller);
+  scroller.appendChild(convView);
+
+  const loadBtn = env.doc.createElement('button');
+  loadBtn.setAttribute('data-testid', 'load-older-messages-button');
+  loadBtn.setAttribute('aria-label', 'Load older (2)');
+  let clicks = 0;
+  let targetEl = null;
+  let reenableTimer = null;
+
+  loadBtn.addEventListener('click', () => {
+    clicks += 1;
+    if (clicks === 1) {
+      loadBtn.disabled = true;
+      loadBtn.setAttribute('aria-label', 'Loading…');
+      // 模拟短暂禁用 110ms 后恢复可用（发生在下一轮循环等待期间）
+      reenableTimer = setTimeout(() => {
+        reenableTimer = null;
+        loadBtn.disabled = false;
+        loadBtn.setAttribute('aria-label', 'Load older (1)');
+      }, 110);
+    } else if (clicks === 2) {
+      targetEl = env.doc.createElement('div');
+      targetEl.setAttribute('data-testid', 'user-message-content');
+      targetEl.textContent = '禁用恢复后加载出的历史目标消息';
+      targetEl.getBoundingClientRect = () => ({ left: 100, top: 260, right: 600, bottom: 320, width: 500, height: 60 });
+      convView.insertBefore(targetEl, convView.firstChild);
+      loadBtn.remove();
+    }
+  });
+  convView.insertBefore(loadBtn, convView.firstChild);
+
+  try {
+    await withNavigatorGlobals(env, async () => {
+      const ctrl = createDesktopNavigatorController({
+        detectDarkTheme: () => false,
+        getLang: () => 'zh',
+        isEnabled: true,
+        getConversationId: () => 'conv-transient-disabled',
+      });
+      try {
+        ctrl.start();
+        ctrl.updateProjectHistory({
+          status: 'ok',
+          revision: 'proj-td',
+          projectLabel: 'TD',
+          itemCount: 0,
+          items: [],
+          current: {
+            status: 'ok',
+            revision: 'cur-td',
+            itemCount: 1,
+            compactedCount: 1,
+            items: [{ id: 'td-target-1', idx: 0, role: 'user', text: '禁用恢复后加载出的历史目标消息', beforeCompact: true }],
+          },
+        });
+        ctrl.openSearch('current');
+        const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+        const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+        input.value = '禁用恢复后';
+        input.dispatchEvent({ type: 'input', target: input });
+        modalHost.shadowRoot.querySelectorAll('.nav-item')[0].querySelectorAll('.nav-act-btn')[0].click();
+
+        await new Promise((r) => setTimeout(r, 500));
+
+        assert.equal(clicks, 2, '按钮短暂 disabled 恢复后应继续点击第 2 次');
+        assert.ok(targetEl, '应成功加载出目标消息');
+        assert.equal(targetEl.getAttribute('data-ag-nav-flash'), '1');
+        const hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+        assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length, 1, '无 createRange 时也应渲染卡片高亮');
+      } finally {
+        ctrl.cleanup();
+      }
+    });
+  } finally {
+    if (reenableTimer) clearTimeout(reenableTimer);
+  }
+});
+
+test('审查修复 1：纯图片附件名无重叠时绝不误跳另一张纯图片', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-pure-no-overlap' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+
+  const otherImgMsg = env.doc.createElement('div');
+  otherImgMsg.setAttribute('data-testid', 'user-message-content');
+  const otherImg = env.doc.createElement('img');
+  otherImg.setAttribute('alt', 'unrelated-photo.png');
+  otherImg.setAttribute('src', 'blob:https://127.0.0.1/img-other');
+  otherImg.getBoundingClientRect = () => ({ left: 100, top: 200, right: 320, bottom: 380, width: 220, height: 180 });
+  otherImgMsg.getBoundingClientRect = () => ({ left: 90, top: 190, right: 330, bottom: 390, width: 240, height: 200 });
+  otherImgMsg.appendChild(otherImg);
+  convView.appendChild(otherImgMsg);
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-pure-no-overlap',
+    });
+    try {
+      ctrl.start();
+      ctrl.updateProjectHistory({
+        status: 'ok',
+        revision: 'proj-no-ov',
+        projectLabel: 'NO',
+        itemCount: 0,
+        items: [],
+        current: {
+          status: 'ok',
+          revision: 'cur-no-ov',
+          itemCount: 1,
+          compactedCount: 1,
+          items: [
+            {
+              id: 'arc-missing-img',
+              idx: 0,
+              role: 'user',
+              text: '',
+              beforeCompact: true,
+              attachments: [{ name: 'missing-diagram.png', kind: 'image' }],
+            },
+            {
+              id: 'arc-latest-img',
+              idx: 1,
+              role: 'user',
+              text: '',
+              attachments: [{ name: 'latest-other.png', kind: 'image' }],
+            },
+          ],
+        },
+      });
+
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      ctrl.openSearch('current');
+      const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+      input.value = 'missing-diagram';
+      input.dispatchEvent({ type: 'input', target: input });
+      const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(cards.length, 1);
+      cards[0].querySelectorAll('.nav-act-btn')[0].click();
+      await Promise.resolve();
+
+      assert.equal(otherImgMsg.getAttribute('data-ag-nav-flash'), null, '无重叠时不得误跳并高亮无关图片');
+      assert.equal(modalHost.shadowRoot.querySelector('.nav-modal-wrap')?.classList?.contains('is-open'), true);
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+});
+
+test('审查修复 2：从右侧时间轴兜底打开弹窗时清空陈旧搜索词与筛选条件', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-rail-clear-filter' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const liveMsg = env.doc.createElement('div');
+  liveMsg.setAttribute('data-testid', 'user-message-content');
+  liveMsg.textContent = '当前屏幕可见消息';
+  convView.appendChild(liveMsg);
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-rail-clear-filter',
+    });
+    try {
+      ctrl.start();
+      ctrl.updateProjectHistory({
+        status: 'ok',
+        revision: 'proj-rf',
+        projectLabel: 'RF',
+        itemCount: 0,
+        items: [],
+        current: {
+          status: 'ok',
+          revision: 'cur-rf',
+          itemCount: 1,
+          compactedCount: 1,
+          items: [
+            {
+              id: 'arc-collapsed-1',
+              idx: 0,
+              role: 'user',
+              text: '早期被折叠的提问A',
+              beforeCompact: true,
+            },
+          ],
+        },
+      });
+
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      ctrl.openSearch('current');
+      const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+      input.value = '绝不存在的陈旧词';
+      input.dispatchEvent({ type: 'input', target: input });
+      const urlChip = modalHost.shadowRoot.querySelectorAll('.nav-chip').find((b) => b.textContent.includes('网址'));
+      urlChip?.click();
+      const starChip = modalHost.shadowRoot.querySelectorAll('.nav-chip').find((b) => b.classList.contains('is-star'));
+      starChip?.click();
+      ctrl.closeSearch();
+
+      const railHost = env.body.querySelector('[data-ag-nav-rail="1"]');
+      const ticks = railHost.shadowRoot.querySelectorAll('.nav-tick');
+      assert.ok(ticks.length >= 1, '时间轴应包含折叠消息节点');
+      ticks[0].click();
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.equal(input.value, '', '兜底打开时应清空陈旧搜索词');
+      const allChip = modalHost.shadowRoot.querySelectorAll('.nav-chip').find((b) => b.textContent.includes('全部'));
+      assert.equal(allChip?.classList?.contains('is-active'), true, '筛选条件应重置为全部');
+      assert.equal(
+        modalHost.shadowRoot.querySelectorAll('.nav-chip').find((b) => b.classList.contains('is-star'))?.classList?.contains('is-active'),
+        false,
+        '仅看星标筛选应被清空'
+      );
+      const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(
+        cards.some((c) => c.textContent.includes('早期被折叠的提问A')),
+        true,
+        '结果列表应展示当前被点击的折叠消息'
+      );
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+});
+
+test('审查修复 3：行内加批注输入时流式 onDomMutations 不重建输入框', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-keep-annot-input' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const msg = env.doc.createElement('div');
+  msg.setAttribute('data-testid', 'user-message-content');
+  msg.textContent = '需要补充批注的用户消息';
+  convView.appendChild(msg);
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-keep-annot-input',
+    });
+    try {
+      ctrl.start();
+      ctrl.openSearch('current');
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      const annotBtn = modalHost.shadowRoot
+        .querySelectorAll('.nav-item')[0]
+        .querySelectorAll('.nav-act-btn')
+        .find((b) => b.textContent.includes('批注'));
+      annotBtn.click();
+
+      const inputBefore = modalHost.shadowRoot.querySelector('.nav-inline-input');
+      assert.ok(inputBefore, '应渲染行内批注输入框');
+      inputBefore.value = '正在输入的半截草稿';
+      inputBefore.dispatchEvent({ type: 'input', target: inputBefore });
+
+      // 模拟 AI 流式输出触发 140ms 防抖刷新
+      const aiMsg = env.doc.createElement('div');
+      aiMsg.setAttribute('data-testid', 'assistant-message-content');
+      aiMsg.textContent = '流式新增内容……';
+      convView.appendChild(aiMsg);
+      ctrl.onDomMutations([{ type: 'childList', target: convView }]);
+      await new Promise((r) => setTimeout(r, 220));
+
+      const inputAfter = modalHost.shadowRoot.querySelector('.nav-inline-input');
+      assert.equal(inputAfter, inputBefore, '刷新期间不得销毁重建行内批注输入框');
+      assert.equal(inputAfter.value, '正在输入的半截草稿');
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+});
+
+test('审查修复 4：时间轴重绘取消挂起的长按定时器并隐藏已移除项预览，切会话后不串写标星', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-lp-1' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const msg = env.doc.createElement('div');
+  msg.setAttribute('data-testid', 'user-message-content');
+  msg.textContent = '即将被重绘替换的消息';
+  convView.appendChild(msg);
+  let activeConvId = 'conv-lp-1';
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => activeConvId,
+    });
+    try {
+      ctrl.start();
+      const railHost = env.body.querySelector('[data-ag-nav-rail="1"]');
+      const previewEl = railHost.shadowRoot.querySelector('.nav-preview');
+      const initTicks = railHost.shadowRoot.querySelectorAll('.nav-tick');
+      const tick1 = initTicks[initTicks.length - 1];
+      tick1.dispatchEvent({ type: 'mouseenter' });
+      assert.equal(previewEl.classList.contains('is-visible'), true, '悬停后预览卡片应可见');
+
+      // 触发长按后、定时器到期前，移除消息并触发时间轴重绘
+      tick1.dispatchEvent({ type: 'pointerdown', button: 0 });
+      msg.remove();
+      ctrl.onDomMutations([{ type: 'childList', target: convView }]);
+      await new Promise((r) => setTimeout(r, 650));
+
+      assert.equal(previewEl.classList.contains('is-visible'), false, '悬停节点消失后应隐藏预览');
+      assert.equal(tick1.classList.contains('is-starred'), false, '重绘取消长按后不得误标星');
+
+      // 再次添加消息并验证切会话后长按回调不串写
+      const msg2 = env.doc.createElement('div');
+      msg2.setAttribute('data-testid', 'user-message-content');
+      msg2.textContent = '切会话前的消息';
+      convView.appendChild(msg2);
+      ctrl.onDomMutations([{ type: 'childList', target: convView }]);
+      await new Promise((r) => setTimeout(r, 200));
+
+      const ticksAfter = railHost.shadowRoot.querySelectorAll('.nav-tick');
+      const tick2 = ticksAfter[ticksAfter.length - 1];
+      tick2.dispatchEvent({ type: 'pointerdown', button: 0 });
+      activeConvId = 'conv-lp-2';
+      await new Promise((r) => setTimeout(r, 520));
+      assert.equal(tick2.classList.contains('is-starred'), false, '切会话后旧长按定时器不得写入标星');
+      activeConvId = 'conv-lp-1';
+      ctrl.openSearch('current');
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      modalHost.shadowRoot.querySelectorAll('.nav-chip').find((b) => b.classList.contains('is-star'))?.click();
+      assert.equal(modalHost.shadowRoot.querySelectorAll('.nav-item').length, 0, '旧会话不得被误标星');
+    } finally {
+      ctrl.cleanup();
+    }
+  });
 });

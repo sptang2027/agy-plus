@@ -504,7 +504,7 @@ test('AI 回复提取 Markdown 图片与文件附件并去重，默认容量上�
   const mdReply = [
     '已生成 ![封面图](/tmp/out/cover.png "预览") 和 ![](https://example.com/assets/diagram.webp?v=2)',
     '重复出现 cover.png 与 DIAGRAM.WEBP 应去重。',
-    '附件包含 /Users/tang/docs/设计说明.pdf 以及 report_01.jpg、demo.gif、photo.jpeg。',
+    '附件包含 /Users/demo/docs/设计说明.pdf 以及 report_01.jpg、demo.gif、photo.jpeg。',
     '忽略无扩展名或非目标文件 foo.png.bak 和 .png。',
   ].join('\n');
   makeConversation(dir, 'current', { slug, steps: [

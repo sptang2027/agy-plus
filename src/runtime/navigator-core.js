@@ -562,6 +562,57 @@ export function mergeCurrentConversationItems(domItems, archiveItems) {
   runPairPass(true, (a, d) => isPrefixMatch48(a, d));
   runPairPass(true, (a, d) => isContainedMatch16(a, d));
 
+  // 纯附件/纯图片消息配对：先按附件名交集精准匹配，再退回同角色纯附件顺序配对（从近到远）
+  const hasAttachments = (item) => Array.isArray(item?.attachments) && item.attachments.length > 0;
+  const getNormAttSet = (item) => {
+    const set = new Set();
+    for (const name of getAttachmentNames(item)) {
+      const norm = name.toLowerCase().replace(/\s+/g, '');
+      if (norm) set.add(norm);
+    }
+    return set;
+  };
+  const arcAttSets = arcList.map((a) => (hasAttachments(a) ? getNormAttSet(a) : null));
+  const domAttSets = domList.map((d) => (hasAttachments(d) ? getNormAttSet(d) : null));
+
+  for (let ai = arcList.length - 1; ai >= 0; ai -= 1) {
+    if (matchedDomByArc[ai] !== -1 || arcNorms[ai] !== '' || !arcAttSets[ai]) continue;
+    const aRole = arcList[ai].role === 'user' ? 'user' : 'assistant';
+    const aSet = arcAttSets[ai];
+    if (aSet.size === 0) continue;
+    for (let di = domList.length - 1; di >= 0; di -= 1) {
+      if (usedDom.has(di) || domNorms[di] !== '' || !domAttSets[di]) continue;
+      const dRole = domList[di].role === 'user' ? 'user' : 'assistant';
+      if (dRole !== aRole) continue;
+      const dSet = domAttSets[di];
+      if (dSet.size === 0) continue;
+      let hasOverlap = false;
+      for (const name of aSet) {
+        if (dSet.has(name)) {
+          hasOverlap = true;
+          break;
+        }
+      }
+      if (hasOverlap) {
+        matchedDomByArc[ai] = di;
+        usedDom.add(di);
+        break;
+      }
+    }
+  }
+  for (let ai = arcList.length - 1; ai >= 0; ai -= 1) {
+    if (matchedDomByArc[ai] !== -1 || arcNorms[ai] !== '' || !arcAttSets[ai]) continue;
+    const aRole = arcList[ai].role === 'user' ? 'user' : 'assistant';
+    for (let di = domList.length - 1; di >= 0; di -= 1) {
+      if (usedDom.has(di) || domNorms[di] !== '' || !domAttSets[di]) continue;
+      const dRole = domList[di].role === 'user' ? 'user' : 'assistant';
+      if (dRole !== aRole) continue;
+      matchedDomByArc[ai] = di;
+      usedDom.add(di);
+      break;
+    }
+  }
+
   const merged = [];
   for (let ai = 0; ai < arcList.length; ai += 1) {
     const arc = arcList[ai];
