@@ -105,14 +105,28 @@ node mac/bin/antigravity-zh-patch.js --status
 - **一律保持英文不翻译**：模型名称（如 Gemini 4 Neon / Carbon / Argon / Hydrogen、Claude Opus / Sonnet、GPT-OSS、Orchestrator 等）、产品/套餐名（Antigravity、Google AI Pro / Ultra、Swarm）、skill 名称、技术缩写（Token、MCP、URL、CLI、JSON、SSH）、开屏问候语、项目名/对话名/分支名、代码块与下拉框官方默认项。
 - 仅翻译 UI 功能性文案、按钮、提示与说明，且保持同区域语言一致（不中英混排）。
 
-修改 `src/dict/*.json`、`src/runtime/*.js` 或 `src/daemon/*.mjs` 后，依次执行：
-
-```bash
-node tools/lint-dict.mjs
-node tools/build.mjs
-node tools/build.mjs --check
-node --test tests/*.test.mjs
-```
+**分级开发与轻量校验规范（永久生效，按改动范围选最低档，避免浪费 Token）**：
+- **统筹与隔离**：统筹窗口只做需求对齐、方案拆解、验收与合并发布；具体改码与补词统一在临时独立工作树内派发子 Agent 执行，验收并合入 `main` 后立即清理临时工作树与分支。严禁子 Agent 擅自 `git commit` 或 `git push`。
+- **L1 纯补词（仅改 `src/dict/*.json` 及同步 README 词条数）**：派轻量模型（如 `flash`）执行，只跑词库体检与构建同步检查，**不跑全量测试、不做 Codex 审查**：
+  ```bash
+  node tools/lint-dict.mjs
+  node tools/build.mjs
+  node --test tests/dict-and-build.test.mjs
+  ```
+- **L2 单模块小改（仅动单个功能文件且改动 <= 50 行，如单改 HUD / 批注 / 规则 / 采集模块）**：只跑构建与该模块对应的测试文件，**不做 Codex 审查**：
+  - 改 `src/runtime/engine.js` / `rules.js`：`node tools/build.mjs && node --test tests/engine.test.mjs`
+  - 改 `src/runtime/hud.js`：`node tools/build.mjs && node --test tests/hud.test.mjs`
+  - 改 `src/runtime/annotator*.js`：`node tools/build.mjs && node --test tests/annotator-core.test.mjs tests/annotator-ui.test.mjs`
+  - 改 `src/daemon/telemetry*.mjs`：`node --test tests/telemetry.test.mjs`
+  - 改 `src/daemon/custom-dict.mjs`：`node --test tests/custom-dict.test.mjs`
+  - 改 `src/daemon/targets.mjs` / `apps.mjs`：`node --test tests/targets-security.test.mjs`
+- **L3 跨模块新功能 / 改守护进程安全边界 / 发版本**：走完整流程（前置开源调研 -> 隔离工作树开发 -> 全量校验 -> 1 轮 Codex 审查）：
+  ```bash
+  node tools/lint-dict.mjs
+  node tools/build.mjs
+  node tools/build.mjs --check
+  node --test tests/*.test.mjs
+  ```
 
 ---
 
