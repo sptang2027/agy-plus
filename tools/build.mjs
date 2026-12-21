@@ -58,6 +58,8 @@ export function buildArtifacts() {
   const hudBody = stripExportsForBrowser(readLF(path.join(RUNTIME_DIR, 'hud.js')));
   const annotatorCoreBody = stripExportsForBrowser(readLF(path.join(RUNTIME_DIR, 'annotator-core.js')));
   const annotatorBody = stripExportsForBrowser(readLF(path.join(RUNTIME_DIR, 'annotator.js')));
+  const navigatorCoreBody = stripExportsForBrowser(readLF(path.join(RUNTIME_DIR, 'navigator-core.js')));
+  const navigatorBody = stripExportsForBrowser(readLF(path.join(RUNTIME_DIR, 'navigator.js')));
   const dictLines = mainEntries.map(([k, v]) => `    [${JSON.stringify(k)}, ${JSON.stringify(v)}],`).join('\n');
 
   function assertSinglePlaceholder(tpl, ph, fileLabel) {
@@ -74,6 +76,8 @@ export function buildArtifacts() {
     '/* __HUD_BODY__ */',
     '/* __ANNOTATOR_CORE_BODY__ */',
     '/* __ANNOTATOR_BODY__ */',
+    '/* __NAVIGATOR_CORE_BODY__ */',
+    '/* __NAVIGATOR_BODY__ */',
   ]) {
     assertSinglePlaceholder(engineTpl, ph, 'src/runtime/engine.js');
   }
@@ -83,7 +87,9 @@ export function buildArtifacts() {
     .replace('  /* __RULES_BODY__ */', () => rulesBody)
     .replace('  /* __HUD_BODY__ */', () => hudBody)
     .replace('  /* __ANNOTATOR_CORE_BODY__ */', () => annotatorCoreBody)
-    .replace('  /* __ANNOTATOR_BODY__ */', () => annotatorBody);
+    .replace('  /* __ANNOTATOR_BODY__ */', () => annotatorBody)
+    .replace('  /* __NAVIGATOR_CORE_BODY__ */', () => navigatorCoreBody)
+    .replace('  /* __NAVIGATOR_BODY__ */', () => navigatorBody);
 
   const mainFingerprint = `ag2-main-${sha256Short(mainPreHash)}`;
   const mainOverlay = mainPreHash.replace("'__BUILD_FINGERPRINT__'", () => JSON.stringify(mainFingerprint));

@@ -174,6 +174,10 @@
 
   /* __ANNOTATOR_BODY__ */
 
+  /* __NAVIGATOR_CORE_BODY__ */
+
+  /* __NAVIGATOR_BODY__ */
+
   // 外部自定义词表（优先级最高）：[[enLower, target], ...]，target === '' 表示保留英文
   const customMap = new Map();
   if (Array.isArray(window.__agZhCustom)) {
@@ -206,6 +210,7 @@
     keepEnLabels: 'agZhKeepEnLabels',
     hudVisible: 'agZhHudVisible',
     annotatorEnabled: 'agZhAnnotatorEnabled',
+    navigatorEnabled: 'agZhNavigatorEnabled',
     docked: 'agZhToggleDocked',
   };
 
@@ -234,6 +239,7 @@
   let keepEnglishLabels = loadPref(STORAGE_KEYS.keepEnLabels) === '1';
   let hudVisible = loadPref(STORAGE_KEYS.hudVisible) !== '0';
   let annotatorEnabled = loadPref(STORAGE_KEYS.annotatorEnabled) !== '0';
+  let navigatorEnabled = loadPref(STORAGE_KEYS.navigatorEnabled) !== '0';
   let toggleDocked = loadPref(STORAGE_KEYS.docked) === '1';
   let isCurrentlyDockedInDom = false;
   let dockAnimTimer = null;
@@ -750,6 +756,7 @@
     if (persist) savePref(STORAGE_KEYS.lang, normalized);
     desktopHud?.setLang(currentLang);
     desktopAnnotator?.setLang(currentLang);
+    desktopNavigator?.setLang(currentLang);
     applyLanguageState();
   }
 
@@ -863,6 +870,13 @@
     updateToggleVisual();
   }
 
+  function setNavigatorEnabled(enabled, persist = true) {
+    navigatorEnabled = Boolean(enabled);
+    if (persist) savePref(STORAGE_KEYS.navigatorEnabled, navigatorEnabled ? '1' : '0');
+    desktopNavigator?.setEnabled(navigatorEnabled);
+    updateToggleVisual();
+  }
+
   function setToggleDocked(next, persist = true, animate = true) {
     toggleDocked = Boolean(next);
     if (persist) savePref(STORAGE_KEYS.docked, toggleDocked ? '1' : '0');
@@ -877,6 +891,7 @@
     keepEnglishLabels,
     hudVisible,
     annotatorEnabled,
+    navigatorEnabled,
     toggleDocked,
     isCurrentlyDockedInDom,
     fingerprint: FINGERPRINT,
@@ -894,9 +909,12 @@
   let hudSwitchKnobEl = null;
   let annotSwitchTrackEl = null;
   let annotSwitchKnobEl = null;
+  let navSwitchTrackEl = null;
+  let navSwitchKnobEl = null;
   let glassFilterSvg = null;
   let desktopHud = null;
   let desktopAnnotator = null;
+  let desktopNavigator = null;
   let removeUiListeners = [];
 
   function shouldMountToggleUI() {
@@ -1172,6 +1190,11 @@
         annotSwitchTrackEl.style.background = annotatorEnabled ? theme.switchOn : theme.switchOff;
         annotSwitchKnobEl.style.transform = annotatorEnabled ? 'translateX(12px)' : 'translateX(0px)';
       }
+
+      if (navSwitchTrackEl && navSwitchKnobEl) {
+        navSwitchTrackEl.style.background = navigatorEnabled ? theme.switchOn : theme.switchOff;
+        navSwitchKnobEl.style.transform = navigatorEnabled ? 'translateX(12px)' : 'translateX(0px)';
+      }
     }
   }
 
@@ -1190,7 +1213,7 @@
     const rect = toggleBtn.getBoundingClientRect();
     menuEl.style.display = 'block';
     const menuW = 228;
-    const menuH = isDesktopChatTopWindow() ? 162 : 128;
+    const menuH = isDesktopChatTopWindow() ? 196 : 128;
     let left = rect.right - menuW;
     let top = rect.top - menuH - 10;
     if (left < 8) left = 8;
@@ -1573,12 +1596,73 @@
       setAnnotatorEnabled(!annotatorEnabled);
     });
 
+    // 原生 iOS Switch 开关行（「启用对话定位与搜索」）
+    const navRow = document.createElement('button');
+    navRow.type = 'button';
+    navRow.setAttribute('data-ag-zh-ui', '1');
+    navRow.setAttribute('data-ag-menu-row', '1');
+    Object.assign(navRow.style, {
+      width: '100%',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '8px',
+      padding: '7px 10px',
+      border: 'none',
+      borderRadius: '9px',
+      background: 'transparent',
+      cursor: 'pointer',
+      fontSize: '12.5px',
+      fontWeight: '450',
+      userSelect: 'none',
+      transition: 'background 0.14s ease',
+    });
+    const navText = document.createElement('span');
+    navText.textContent = '启用对话定位与搜索';
+
+    const navSwitchTrack = document.createElement('span');
+    navSwitchTrack.setAttribute('data-ag-zh-ui', '1');
+    Object.assign(navSwitchTrack.style, {
+      width: '28px',
+      height: '16px',
+      borderRadius: '9999px',
+      padding: '2px',
+      boxSizing: 'border-box',
+      display: 'inline-flex',
+      alignItems: 'center',
+      flexShrink: '0',
+      transition: 'background 0.24s cubic-bezier(0.32, 0.72, 0, 1)',
+    });
+    const navSwitchKnob = document.createElement('span');
+    navSwitchKnob.setAttribute('data-ag-zh-ui', '1');
+    Object.assign(navSwitchKnob.style, {
+      width: '12px',
+      height: '12px',
+      borderRadius: '9999px',
+      background: '#FFFFFF',
+      boxShadow: '0 1px 2.5px rgba(0, 0, 0, 0.22)',
+      transition: 'transform 0.28s cubic-bezier(0.32, 0.72, 0, 1)',
+    });
+    navSwitchTrack.appendChild(navSwitchKnob);
+    navRow.appendChild(navText);
+    navRow.appendChild(navSwitchTrack);
+    navRow.addEventListener('mouseenter', () => {
+      navRow.style.background = menu.__agHoverBg || 'rgba(15, 23, 42, 0.055)';
+    });
+    navRow.addEventListener('mouseleave', () => {
+      navRow.style.background = 'transparent';
+    });
+    navRow.addEventListener('click', () => {
+      setNavigatorEnabled(!navigatorEnabled);
+    });
+
     menu.appendChild(toggleRow);
     menu.appendChild(divider);
     menu.appendChild(optRow);
     menu.appendChild(hudRow);
     if (isDesktopChatTopWindow()) {
       menu.appendChild(annotRow);
+      menu.appendChild(navRow);
     }
 
     // 拖拽、磁吸停靠与单击逻辑（window 级指针追踪 + 纯 GPU translate3d 零回流拖曳 + 脱扣后防回吸）
@@ -1911,6 +1995,8 @@
     hudSwitchKnobEl = hudSwitchKnob;
     annotSwitchTrackEl = annotSwitchTrack;
     annotSwitchKnobEl = annotSwitchKnob;
+    navSwitchTrackEl = navSwitchTrack;
+    navSwitchKnobEl = navSwitchKnob;
     updateToggleVisual();
   }
 
@@ -1960,6 +2046,9 @@
     } else if (e.key === STORAGE_KEYS.annotatorEnabled) {
       const next = e.newValue !== '0';
       if (next !== annotatorEnabled) setAnnotatorEnabled(next, false);
+    } else if (e.key === STORAGE_KEYS.navigatorEnabled) {
+      const next = e.newValue !== '0';
+      if (next !== navigatorEnabled) setNavigatorEnabled(next, false);
     } else if (e.key === STORAGE_KEYS.docked) {
       const next = e.newValue === '1';
       if (next !== toggleDocked) setToggleDocked(next, false, false);
@@ -1988,13 +2077,36 @@
         onThemeChange: () => {
           updateToggleVisual();
           desktopAnnotator?.syncTheme?.();
+          desktopNavigator?.syncTheme?.();
         },
         onMaintenanceTick: () => {
           if (toggleBtn && !toggleBtn.isConnected) syncToggleDockState(false);
+          desktopNavigator?.syncLayout?.();
         },
       });
-      window.__agHudUpdate = (snap, token) => desktopHud?.update(snap, token);
-      window.__agHudReadPageContext = () => desktopHud?.readPageContext() || { conversationId: null, activeModelName: '', hasComposer: false };
+      window.__agHudUpdate = (snap, token) => {
+        const ok = desktopHud ? desktopHud.update(snap, token) : false;
+        if (ok && snap && typeof snap === 'object' && snap.projectHistory) {
+          const pageConvId = desktopHud?.readPageContext?.()?.conversationId ?? null;
+          if ((snap.conversationId ?? null) === pageConvId) {
+            desktopNavigator?.updateProjectHistory?.(snap.projectHistory);
+          }
+        }
+        return ok;
+      };
+      window.__agHudReadPageContext = () => {
+        const base = desktopHud?.readPageContext?.() || {
+          conversationId: null,
+          activeModelName: '',
+          hasComposer: false,
+          hudEnabled: hudVisible,
+        };
+        return {
+          ...base,
+          navigatorEnabled,
+          historyRevision: desktopNavigator?.getHistoryRevision?.() || '',
+        };
+      };
       window.__agHudSetEnabled = (next) => setHudVisible(next);
       desktopHud.start();
       syncToggleDockState(false);
@@ -2008,10 +2120,35 @@
       window.__agAnnotatorSetEnabled = (next) => setAnnotatorEnabled(next);
       desktopAnnotator.start();
     }
+    if (typeof createDesktopNavigatorController === 'function') {
+      desktopNavigator = createDesktopNavigatorController({
+        detectDarkTheme,
+        getLang: () => currentLang,
+        isEnabled: navigatorEnabled,
+        isAnnotatorPanelOpen: () => Boolean(desktopAnnotator?.isPanelOpen?.()),
+        addToAnnotator: (payload) => Boolean(desktopAnnotator?.addExternalNote?.(payload)),
+        getConversationId: () => {
+          const cid = desktopHud?.readPageContext?.()?.conversationId;
+          if (cid) return cid;
+          try {
+            const view = document.querySelector?.('[data-testid="conversation-view"][data-cascade-id]');
+            const attrId = view?.getAttribute?.('data-cascade-id')?.trim();
+            if (attrId) return attrId;
+            const m = String(location.pathname || '').match(/\/c\/([A-Za-z0-9_-]{1,128})(?:\/|$)/);
+            return m ? m[1] : '__default__';
+          } catch {
+            return '__default__';
+          }
+        },
+      });
+      window.__agNavigatorSetEnabled = (next) => setNavigatorEnabled(next);
+      desktopNavigator.start();
+    }
     applyLanguageState();
 
     observer = new MutationObserver((mutations) => {
       desktopAnnotator?.onDomMutations?.(mutations);
+      desktopNavigator?.onDomMutations?.(mutations);
       if (currentLang !== 'zh') return;
       for (const m of mutations) {
         if (m.type === 'characterData') {
@@ -2056,17 +2193,20 @@
     try {
       desktopHud?.cleanup();
       desktopAnnotator?.cleanup();
+      desktopNavigator?.cleanup();
       toggleBtn?.remove();
       menuEl?.remove();
       glassFilterSvg?.remove();
     } catch {}
     desktopHud = null;
     desktopAnnotator = null;
+    desktopNavigator = null;
     isCurrentlyDockedInDom = false;
     delete window.__agHudUpdate;
     delete window.__agHudReadPageContext;
     delete window.__agHudSetEnabled;
     delete window.__agAnnotatorSetEnabled;
+    delete window.__agNavigatorSetEnabled;
     delete window.__agZhSetDocked;
     toggleBtn = null;
     toggleThumb = null;
@@ -2079,6 +2219,8 @@
     hudSwitchKnobEl = null;
     annotSwitchTrackEl = null;
     annotSwitchKnobEl = null;
+    navSwitchTrackEl = null;
+    navSwitchKnobEl = null;
     glassFilterSvg = null;
   };
 

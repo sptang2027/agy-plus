@@ -5532,6 +5532,8 @@ export function createDesktopAnnotatorController({
     const outsideOwnUi =
       (!editorHost || (!path.includes(editorHost) && !editorHost.contains?.(e.target))) &&
       (!overlayHost || (!path.includes(overlayHost) && !overlayHost.contains?.(e.target))) &&
+      !path.some((n) => n?.getAttribute?.('data-ag-zh-ui') === '1') &&
+      !e.target?.closest?.('[data-ag-zh-ui="1"]') &&
       !e.target?.closest?.(`[${SLOT_ATTR}="1"]`);
 
     if (isPrimaryBtn && outsideOwnUi) {
@@ -5904,6 +5906,34 @@ export function createDesktopAnnotatorController({
     editorAnchorBlockKey = null;
   }
 
+  function isPanelOpen() {
+    return Boolean(panelOpen || editingId);
+  }
+
+  function addExternalNote({ quote, comment = '', blockKey = '', quoteMode: nextQuoteMode = 'anchor' } = {}) {
+    if (!enabled || !store) return false;
+    syncConversation();
+    const cleanQuote = String(quote ?? '').trim();
+    if (!cleanQuote) return false;
+    const cleanComment = String(comment ?? '').trim();
+    const defaultNote = lang === 'en' ? '(Please revisit this)' : '（请再看一眼这里）';
+    const note = store.createDraft({
+      blockKey: String(blockKey || `nav:${Date.now()}`),
+      orderTuple: [999999, Date.now(), 0],
+      quote: cleanQuote,
+      isSelection: true,
+      comment: cleanComment || defaultNote,
+    });
+    if (!note) return false;
+    if (nextQuoteMode) {
+      store.setNoteQuoteMode(note.id, nextQuoteMode);
+    }
+    store.finalizeEdit(note.id);
+    panelOpen = true;
+    renderAll();
+    return true;
+  }
+
   return {
     start,
     setEnabled,
@@ -5913,6 +5943,8 @@ export function createDesktopAnnotatorController({
     onDomMutations,
     cleanup,
     getStore: () => store,
+    isPanelOpen,
+    addExternalNote,
     triggerSendWithAnnotations,
     locateBlock,
     openBlockEditor,

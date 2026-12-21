@@ -339,7 +339,7 @@ export async function pushDesktopTelemetryToTarget(wsUrl, collector, { appMainPi
     }
     if (
       !pageCtx?.hasComposer ||
-      pageCtx.hudEnabled === false ||
+      (pageCtx.hudEnabled === false && pageCtx.navigatorEnabled === false) ||
       typeof pageCtx.docToken !== 'string' ||
       !pageCtx.docToken
     ) {
@@ -349,6 +349,8 @@ export async function pushDesktopTelemetryToTarget(wsUrl, collector, { appMainPi
       conversationId: pageCtx.conversationId ?? null,
       activeModelName: pageCtx.activeModelName ?? '',
       budgetUpdate: pageCtx.budgetUpdate ?? null,
+      historyRevision: typeof pageCtx.historyRevision === 'string' ? pageCtx.historyRevision : '',
+      includeProjectHistory: pageCtx.navigatorEnabled !== false,
     });
     await session.call('Runtime.evaluate', {
       expression:

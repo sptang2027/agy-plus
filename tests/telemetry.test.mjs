@@ -435,6 +435,10 @@ test('collects the JSON contract and independently isolates a broken SQLite or q
       month: { requests: 0, conversations: 0, uncachedIn: 0, cachedIn: 0, output: 0, thinking: 0, totalOut: 0, totalTokens: 0, costUsd: 0, unpricedRequests: 0, cacheHitRatePct: null },
       budget: { limitUsd: null, baselineSpentUsd: 0, scope: 'month', sinceMs: null, spentUsd: 0, remainingUsd: null, remainingPct: null, updatedAtMs: 0, appliedRequestId: '', failedRequestId: '', saveError: null },
     },
+    projectHistory: {
+      status: 'empty', unchanged: false, revision: '', projectKey: null, projectLabel: '',
+      conversationCount: 0, itemCount: 0, items: [],
+    },
   });
   assert.ok(Number.isSafeInteger(snapshot.updatedAtMs));
   const serialized = JSON.stringify(snapshot);
