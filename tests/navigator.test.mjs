@@ -7,6 +7,13 @@ import {
   splitHighlightParts,
   formatNavigatorSnippet,
   createNavigatorStarStore,
+  countQueryMatches,
+  mergeCurrentConversationItems,
+  DEFAULT_NAV_SHORTCUT,
+  normalizeShortcutEvent,
+  matchesShortcutEvent,
+  formatShortcutLabel,
+  createShortcutStore,
 } from '../src/runtime/navigator-core.js';
 import { createDesktopNavigatorController } from '../src/runtime/navigator.js';
 import { createAnnotationStore } from '../src/runtime/annotator-core.js';
@@ -499,6 +506,13 @@ function withNavigatorGlobals(env, fn) {
     'splitHighlightParts',
     'formatNavigatorSnippet',
     'createNavigatorStarStore',
+    'countQueryMatches',
+    'mergeCurrentConversationItems',
+    'DEFAULT_NAV_SHORTCUT',
+    'normalizeShortcutEvent',
+    'matchesShortcutEvent',
+    'formatShortcutLabel',
+    'createShortcutStore',
   ];
   const prevDescriptors = new Map();
   for (const k of keys) {
@@ -523,6 +537,13 @@ function withNavigatorGlobals(env, fn) {
   globalThis.splitHighlightParts = splitHighlightParts;
   globalThis.formatNavigatorSnippet = formatNavigatorSnippet;
   globalThis.createNavigatorStarStore = createNavigatorStarStore;
+  globalThis.countQueryMatches = countQueryMatches;
+  globalThis.mergeCurrentConversationItems = mergeCurrentConversationItems;
+  globalThis.DEFAULT_NAV_SHORTCUT = DEFAULT_NAV_SHORTCUT;
+  globalThis.normalizeShortcutEvent = normalizeShortcutEvent;
+  globalThis.matchesShortcutEvent = matchesShortcutEvent;
+  globalThis.formatShortcutLabel = formatShortcutLabel;
+  globalThis.createShortcutStore = createShortcutStore;
 
   const restore = () => {
     try {
@@ -1340,6 +1361,704 @@ test('回归 5：点击搜索浮层覆盖禁用发送键的坐标不会误触发
     } finally {
       navCtrl.cleanup();
       annotator.cleanup();
+    }
+  });
+});
+
+test('countQueryMatches 与 filterAndRankSearchItems.matchCount：多关键词精准计数与零长度防护', () => {
+  assert.equal(countQueryMatches('Alpha beta alpha BETA Alpha', 'alpha beta'), 5);
+  assert.equal(countQueryMatches('no matches here', 'zzz'), 0);
+  assert.equal(countQueryMatches('hello world', ''), 0);
+  assert.equal(countQueryMatches('hello world', '   '), 0);
+  assert.equal(countQueryMatches('', 'hello'), 0);
+  assert.equal(countQueryMatches('aaaa', 'aa'), 2);
+
+  const items = [
+    {
+      id: 'c1',
+      role: 'assistant',
+      convTitle: 'Glass UI',
+      text: 'Liquid glass design with glass borders',
+      urls: ['https://example.com/glass'],
+      attachments: [{ name: 'glass-mock.png', kind: 'image' }],
+    },
+    {
+      id: 'c2',
+      role: 'user',
+      convTitle: 'Plain',
+      text: 'No match',
+      urls: [],
+      attachments: [],
+    },
+  ];
+  const emptyRes = filterAndRankSearchItems(items, { query: '' });
+  assert.ok(emptyRes.every((it) => it.matchCount === 0), '空查询时 matchCount 应为 0');
+
+  const hitRes = filterAndRankSearchItems(items, { query: 'glass' });
+  assert.equal(hitRes.length, 1);
+  assert.equal(hitRes[0].id, 'c1');
+  assert.equal(hitRes[0].matchCount, 5);
+});
+
+test('mergeCurrentConversationItems：压缩前历史保留、重复短文本从近到远配对与未落盘消息追加', () => {
+  const domEl1 = { tagName: 'DIV', isConnected: true, id: 'dom-el-1' };
+  const domEl2 = { tagName: 'DIV', isConnected: true, id: 'dom-el-2' };
+  const domEl3 = { tagName: 'DIV', isConnected: true, id: 'dom-el-3' };
+
+  const archiveItems = [
+    {
+      id: 'arc-0',
+      idx: 0,
+      role: 'user',
+      text: '压缩前的关键需求：保留全部历史',
+      urls: ['https://example.com/old'],
+      attachments: [{ name: 'old-spec.png', kind: 'image' }],
+      beforeCompact: true,
+    },
+    {
+      id: 'arc-1',
+      idx: 1,
+      role: 'user',
+      text: '继续',
+      urls: [],
+      attachments: [],
+      beforeCompact: true,
+    },
+    {
+      id: 'arc-2',
+      idx: 2,
+      role: 'assistant',
+      text: '已完成第一阶段架构设计',
+      urls: ['https://example.com/arch'],
+      attachments: [{ name: 'arch-from-db.png', kind: 'image' }],
+      beforeCompact: false,
+    },
+    {
+      id: 'arc-3',
+      idx: 3,
+      role: 'user',
+      text: '继续',
+      urls: [],
+      attachments: [],
+      beforeCompact: false,
+    },
+  ];
+
+  const domItems = [
+    {
+      id: 'dom-arch',
+      role: 'assistant',
+      text: '已完成第一阶段架构设计',
+      urls: ['https://example.com/dom-extra'],
+      attachments: [{ name: 'arch-from-dom.png', kind: 'image' }],
+      el: domEl1,
+    },
+    {
+      id: 'dom-cont',
+      role: 'user',
+      text: '继续',
+      urls: [],
+      attachments: [],
+      el: domEl2,
+    },
+    {
+      id: 'dom-new',
+      role: 'assistant',
+      text: '尚未落盘的最新回复',
+      urls: [],
+      attachments: [],
+      el: domEl3,
+    },
+  ];
+
+  const merged = mergeCurrentConversationItems(domItems, archiveItems);
+  assert.equal(merged.length, 5);
+
+  // 1) 压缩前早期条目完整保留且 inDom: false
+  assert.equal(merged[0].id, 'arc-0');
+  assert.equal(merged[0].inDom, false);
+  assert.equal(merged[0].el, null);
+  assert.equal(merged[0].beforeCompact, true);
+
+  // 2) 较早的重复短文本「继续」未误配 DOM 节点
+  assert.equal(merged[1].id, 'arc-1');
+  assert.equal(merged[1].inDom, false);
+  assert.equal(merged[1].beforeCompact, true);
+
+  // 3) 命中的消息优先保留稳定归档 ID，并保留真实 el、合并 urls 与 attachments
+  assert.equal(merged[2].id, 'arc-2');
+  assert.equal(merged[2].inDom, true);
+  assert.equal(merged[2].el, domEl1);
+  assert.deepEqual(merged[2].urls, ['https://example.com/dom-extra', 'https://example.com/arch']);
+  assert.deepEqual(
+    merged[2].attachments.map((a) => a.name),
+    ['arch-from-dom.png', 'arch-from-db.png']
+  );
+
+  // 4) 较近的重复短文本「继续」准确配对 DOM 节点，并保持稳定归档 ID
+  assert.equal(merged[3].id, 'arc-3');
+  assert.equal(merged[3].inDom, true);
+  assert.equal(merged[3].el, domEl2);
+
+  // 5) 最新尚未落盘 DOM 消息保留在末尾
+  assert.equal(merged[4].id, 'dom-new');
+  assert.equal(merged[4].inDom, true);
+  assert.equal(merged[4].el, domEl3);
+
+  // userIndex 连续编号：arc-0 (#1), arc-1 (#2), dom-cont (#3)
+  assert.deepEqual(
+    merged.filter((m) => m.role === 'user').map((m) => m.userIndex),
+    [1, 2, 3]
+  );
+});
+
+test('快捷键工具：formatShortcutLabel、normalizeShortcutEvent、matchesShortcutEvent 与跨实例 createShortcutStore', () => {
+  assert.equal(formatShortcutLabel(DEFAULT_NAV_SHORTCUT), '⌘⇧K');
+  assert.equal(
+    formatShortcutLabel({ code: 'KeyF', key: 'f', meta: false, shift: false, alt: true, ctrl: true }),
+    '⌃⌥F'
+  );
+
+  // 非法事件被拒绝（无修饰键、仅修饰键、IME 组合态）
+  assert.equal(normalizeShortcutEvent({ code: 'KeyK', key: 'k' }), null);
+  assert.equal(normalizeShortcutEvent({ code: 'MetaLeft', key: 'Meta', metaKey: true }), null);
+  assert.equal(
+    normalizeShortcutEvent({ code: 'KeyJ', key: 'j', metaKey: true, isComposing: true }),
+    null
+  );
+
+  const validEvt = { code: 'KeyJ', key: 'j', metaKey: true, shiftKey: false, altKey: true, ctrlKey: false };
+  const normalized = normalizeShortcutEvent(validEvt);
+  assert.deepEqual(normalized, { code: 'KeyJ', key: 'j', meta: true, shift: false, alt: true, ctrl: false });
+  assert.equal(matchesShortcutEvent(validEvt, normalized), true);
+  assert.equal(matchesShortcutEvent({ ...validEvt, shiftKey: true }, normalized), false);
+  assert.equal(formatShortcutLabel(normalized), '⌘⌥J');
+
+  const shared = new Map();
+  const s1 = createShortcutStore({
+    storageKey: 'navScTest',
+    readStorage: (k) => (shared.has(k) ? shared.get(k) : null),
+    writeStorage: (k, v) => shared.set(k, v),
+  });
+  const s2 = createShortcutStore({
+    storageKey: 'navScTest',
+    readStorage: (k) => (shared.has(k) ? shared.get(k) : null),
+    writeStorage: (k, v) => shared.set(k, v),
+  });
+
+  // 默认值
+  assert.deepEqual(s1.get(), DEFAULT_NAV_SHORTCUT);
+  // s1 修改后 s2 实时读到最新值
+  s1.set(normalized);
+  assert.deepEqual(s2.get(), normalized);
+  // 非法存储内容自动回退默认
+  shared.set('navScTest', '{invalid json');
+  assert.deepEqual(s2.get(), DEFAULT_NAV_SHORTCUT);
+  shared.set('navScTest', JSON.stringify({ code: 'KeyK', key: 'k', meta: false, ctrl: false, alt: false }));
+  assert.deepEqual(s2.get(), DEFAULT_NAV_SHORTCUT);
+  // reset 恢复默认
+  s1.set(normalized);
+  assert.deepEqual(s2.reset(), DEFAULT_NAV_SHORTCUT);
+  assert.deepEqual(s1.get(), DEFAULT_NAV_SHORTCUT);
+});
+
+test('navigator.js：浮岛样式、current 增量缓存与切会话清空、折叠展开高亮、CSS.highlights 与自定义快捷键', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-ux-1' });
+  const prevCss = Object.getOwnPropertyDescriptor(globalThis, 'CSS');
+  const prevHighlight = Object.getOwnPropertyDescriptor(globalThis, 'Highlight');
+  const prevNodeFilter = Object.getOwnPropertyDescriptor(globalThis, 'NodeFilter');
+
+  // Mock CSS Custom Highlight API + TreeWalker + Range
+  const highlightMap = new Map();
+  class FakeHighlight {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  }
+  const fakeTextNode = {
+    nodeType: 3,
+    nodeValue: '请检查这个 liquid glass 浮岛效果和 glass 折射边',
+    parentElement: env.u2,
+  };
+  env.doc.createTreeWalker = () => {
+    let yielded = false;
+    return {
+      nextNode: () => {
+        if (yielded) return null;
+        yielded = true;
+        return fakeTextNode;
+      },
+    };
+  };
+  env.doc.createRange = () => ({
+    startContainer: fakeTextNode,
+    startOffset: 0,
+    endOffset: 0,
+    setStart(node, off) {
+      this.startContainer = node;
+      this.startOffset = off;
+    },
+    setEnd(node, off) {
+      this.endContainer = node;
+      this.endOffset = off;
+    },
+    getBoundingClientRect() {
+      return { top: 220, bottom: 240, left: 100, right: 200, width: 100, height: 20 };
+    },
+  });
+
+  Object.defineProperty(globalThis, 'CSS', {
+    value: { highlights: highlightMap },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'Highlight', {
+    value: FakeHighlight,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'NodeFilter', {
+    value: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    await withNavigatorGlobals(env, async () => {
+      let currentConv = 'conv-ux-1';
+      const ctrl = createDesktopNavigatorController({
+        detectDarkTheme: () => true,
+        getLang: () => 'zh',
+        isEnabled: true,
+        addToAnnotator: () => true,
+        getConversationId: () => currentConv,
+      });
+
+      try {
+        ctrl.start();
+
+        // 1) 右侧时间轴脱离边线 + 液态玻璃圆角竖胶囊样式
+        const railHost = env.body.querySelector('[data-ag-nav-rail="1"]');
+        const railStyleText = railHost.shadowRoot.querySelector('style').textContent;
+        assert.ok(railStyleText.includes('right: 20px;'), '时间轴应脱离边线移至 right: 20px');
+        assert.ok(railStyleText.includes('width: 36px;'), '时间轴外层胶囊宽度应为 36px');
+        assert.ok(railStyleText.includes('blur(14px) saturate(180%)'), '时间轴应使用液态玻璃毛玻璃背景');
+        assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-dark'), '1');
+
+        // 2) current 历史同步与 unchanged: true 保留缓存
+        ctrl.updateProjectHistory({
+          status: 'ok',
+          revision: 'proj-1',
+          projectLabel: 'AGY',
+          itemCount: 0,
+          items: [],
+          current: {
+            status: 'ok',
+            unchanged: false,
+            revision: 'cur-1',
+            itemCount: 2,
+            compactedCount: 1,
+            items: [
+              {
+                id: 'pre-1',
+                idx: 0,
+                role: 'user',
+                text: '这是压缩前的早期长指令，讨论了折角高光和关键词高亮',
+                urls: [],
+                attachments: [],
+                beforeCompact: true,
+              },
+              {
+                id: 'live-u2',
+                idx: 1,
+                role: 'user',
+                text: '第二步把 liquid glass 配色也同步检查一下',
+                urls: [],
+                attachments: [],
+                beforeCompact: false,
+              },
+            ],
+          },
+        });
+        assert.equal(ctrl.getCurrentHistoryRevision(), 'cur-1');
+
+        ctrl.updateProjectHistory({
+          status: 'ok',
+          unchanged: true,
+          revision: 'proj-1',
+          current: {
+            status: 'ok',
+            unchanged: true,
+            revision: 'cur-2',
+            itemCount: 2,
+            compactedCount: 1,
+          },
+        });
+        assert.equal(ctrl.getCurrentHistoryRevision(), 'cur-2');
+
+        // 3) 打开搜索，验证含压缩前历史徽章、命中次数徽章与折叠条目就地展开高亮
+        ctrl.openSearch('current');
+        const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+        const compactBadge = modalHost.shadowRoot.querySelector('.nav-compact-badge');
+        assert.ok(compactBadge.classList.contains('is-visible'), '存在压缩前内容时应显示徽章');
+
+        const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+        input.value = '关键词高亮';
+        input.dispatchEvent({ type: 'input', target: input });
+        const metaText = modalHost.shadowRoot.querySelector('.nav-history-meta').textContent;
+        assert.ok(metaText.includes('共 1 条') && metaText.includes('1 处匹配'));
+        const earlyCards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+        assert.equal(earlyCards.length, 1);
+        assert.ok(earlyCards[0].querySelector('.nav-early-badge'));
+        assert.ok(earlyCards[0].querySelector('.nav-match-badge'));
+
+        // 点击「定位」未在 DOM 渲染的压缩前条目 → 在浮层内就地展开完整原文（含高亮）
+        earlyCards[0].querySelectorAll('.nav-act-btn')[0].click();
+        await new Promise((r) => setImmediate(r));
+        assert.equal(
+          modalHost.shadowRoot.querySelector('.nav-modal-wrap').classList.contains('is-open'),
+          true,
+          '折叠条目无法滚出 DOM 时应保持浮层打开并就地展开原文'
+        );
+        const expView = modalHost.shadowRoot.querySelector('.nav-expanded-view');
+        assert.ok(expView, '应渲染 .nav-expanded-view 展开面板');
+        assert.ok(expView.querySelector('.nav-hl'), '展开原文内应高亮搜索关键词');
+
+        // 4) 搜索 DOM 中存在的节点并点击定位 → 注册 CSS.highlights('ag-nav-keyword')
+        input.value = 'glass';
+        input.dispatchEvent({ type: 'input', target: input });
+        const liveCards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+        assert.ok(liveCards.length >= 1);
+        liveCards[0].querySelectorAll('.nav-act-btn')[0].click();
+        await new Promise((r) => setImmediate(r));
+        assert.ok(highlightMap.has('ag-nav-keyword'), '跳转 DOM 节点时应注册 ag-nav-keyword 原生高亮');
+        assert.equal(highlightMap.get('ag-nav-keyword').ranges.length, 2, '应高亮文本中的两处 glass');
+
+        // 5) 自定义快捷键录制：Esc 取消不关浮层、组合键保存生效、退格恢复默认
+        ctrl.openSearch('current');
+        const scBtn = modalHost.shadowRoot.querySelector('.nav-shortcut-btn');
+        assert.ok(scBtn.textContent.includes('⌘⇧K'));
+        scBtn.click();
+        assert.equal(scBtn.classList.contains('is-recording'), true);
+
+        // Esc 仅退出录制态，不关闭浮层
+        env.doc.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+        assert.equal(scBtn.classList.contains('is-recording'), false);
+        assert.equal(modalHost.shadowRoot.querySelector('.nav-modal-wrap').classList.contains('is-open'), true);
+
+        // 录制新快捷键 ⌃⌥F
+        scBtn.click();
+        env.doc.dispatchEvent({
+          type: 'keydown',
+          code: 'KeyF',
+          key: 'f',
+          ctrlKey: true,
+          altKey: true,
+          metaKey: false,
+          shiftKey: false,
+          preventDefault() {},
+          stopPropagation() {},
+        });
+        assert.ok(scBtn.textContent.includes('⌃⌥F'));
+        assert.ok(railHost.shadowRoot.querySelector('.nav-search-btn').getAttribute('title').includes('⌃⌥F'));
+
+        // 退格恢复默认 ⌘⇧K
+        scBtn.click();
+        env.doc.dispatchEvent({ type: 'keydown', key: 'Backspace', preventDefault() {}, stopPropagation() {} });
+        assert.ok(scBtn.textContent.includes('⌘⇧K'));
+
+        // 6) 切换会话清空 currentHistoryState 与 historyState
+        currentConv = 'conv-ux-2';
+        ctrl.syncLayout();
+        assert.equal(ctrl.getCurrentHistoryRevision(), '');
+        assert.equal(ctrl.getHistoryRevision(), '');
+
+        // 7) cleanup 清除 CSS.highlights 与 data-ag-nav-dark
+        ctrl.cleanup();
+        assert.equal(highlightMap.has('ag-nav-keyword'), false, 'cleanup 必须清除 ag-nav-keyword 高亮');
+        assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-dark'), null);
+      } finally {
+        ctrl.cleanup();
+      }
+    });
+  } finally {
+    if (prevCss) Object.defineProperty(globalThis, 'CSS', prevCss);
+    else delete globalThis.CSS;
+    if (prevHighlight) Object.defineProperty(globalThis, 'Highlight', prevHighlight);
+    else delete globalThis.Highlight;
+    if (prevNodeFilter) Object.defineProperty(globalThis, 'NodeFilter', prevNodeFilter);
+    else delete globalThis.NodeFilter;
+  }
+});
+
+test('navigator.js：无 alt 图片/父级上传缩略图采集与超过 80 条渐进加载', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-media-page' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+
+  // 构造带父级上传缩略图（无 alt）与自身无 alt data URI 图片的用户消息回合容器
+  const turnWrap = env.doc.createElement('div');
+  turnWrap.className = 'user-turn-wrapper';
+  const parentThumb = env.doc.createElement('img');
+  parentThumb.setAttribute('src', 'https://example.com/uploads/wireframe.png?v=1');
+  const userWithImg = env.doc.createElement('div');
+  userWithImg.setAttribute('data-testid', 'user-message-content');
+  userWithImg.textContent = '看下这两张截图';
+  const inlineImg = env.doc.createElement('img');
+  inlineImg.setAttribute('src', 'data:image/png;base64,iVBORw0KGgo=');
+  userWithImg.appendChild(inlineImg);
+  turnWrap.appendChild(parentThumb);
+  turnWrap.appendChild(userWithImg);
+  convView.appendChild(turnWrap);
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-media-page',
+    });
+
+    try {
+      ctrl.start();
+
+      // 注入 95 条压缩前历史，验证渐进加载超过 80 条且不丢早期词条
+      const bigItems = Array.from({ length: 95 }, (_, idx) => ({
+        id: `big-${idx}`,
+        idx,
+        role: idx % 2 === 0 ? 'user' : 'assistant',
+        text: `历史记录编号 #${idx}`,
+        urls: [],
+        attachments: [],
+        beforeCompact: idx < 50,
+      }));
+      ctrl.updateProjectHistory({
+        status: 'ok',
+        revision: 'proj-big',
+        projectLabel: 'BigProj',
+        itemCount: 0,
+        items: [],
+        current: {
+          status: 'ok',
+          revision: 'cur-big',
+          itemCount: bigItems.length,
+          compactedCount: 50,
+          items: bigItems,
+        },
+      });
+
+      ctrl.openSearch('current');
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      const initialCards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      const moreBtn = modalHost.shadowRoot.querySelector('.nav-load-more');
+      assert.equal(initialCards.length, 80, '初始渲染应限制在 80 条保证零卡顿');
+      assert.ok(moreBtn, '超过 80 条时应显示加载更多按钮');
+      assert.ok(moreBtn.textContent.includes('剩余'), '加载更多按钮应显示剩余条数');
+
+      moreBtn.click();
+      const afterLoadCards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(afterLoadCards.length, 99, '点击加载更多后应完整显示全部条目（95 归档 + 4 DOM）');
+      assert.equal(modalHost.shadowRoot.querySelector('.nav-load-more'), null);
+
+      // 切换到「图片与文件」筛选，应命中无 alt 的父级上传缩略图 wireframe.png 与内联图片 #1
+      const chips = modalHost.shadowRoot.querySelectorAll('.nav-chip');
+      const mediaChip = chips.find((c) => c.textContent === '图片与文件');
+      assert.ok(mediaChip);
+      mediaChip.click();
+      const mediaCards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.ok(mediaCards.length >= 2, 'media 筛选应命中含无 alt 图片的新消息与已有图片消息');
+      const allChipTexts = mediaCards
+        .flatMap((c) => c.querySelectorAll('.nav-att-chip'))
+        .map((c) => c.textContent);
+      assert.ok(allChipTexts.includes('wireframe.png'), '应采集到用户消息父级一层内的上传缩略图');
+      assert.ok(allChipTexts.includes('图片 #1'), '应为无 alt 的 data URI 图片生成兜底名称 图片 #1');
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+});
+
+test('构建产物集成：MAIN_OVERLAY 透传 currentHistoryRevision', async () => {
+  const { MAIN_OVERLAY } = await import('../mac/bin/overlays.generated.mjs');
+  const env = createNavigatorMiniDom({ convId: 'conv-cur-overlay' });
+  const timers = createTimerTracker();
+  const sandbox = {
+    window: env.win,
+    document: env.doc,
+    location: env.win.location,
+    navigator: env.nav,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 },
+    NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    setInterval: timers.setInterval,
+    clearInterval: timers.clearInterval,
+    console,
+  };
+  try {
+    vm.runInNewContext(MAIN_OVERLAY, sandbox);
+    const ctx = env.win.__agHudReadPageContext();
+    assert.equal(ctx.currentHistoryRevision, '');
+
+    const ok = env.win.__agHudUpdate(
+      {
+        conversationId: 'conv-cur-overlay',
+        projectHistory: {
+          status: 'ok',
+          revision: 'proj-rev-1',
+          projectLabel: 'Demo',
+          itemCount: 0,
+          items: [],
+          current: {
+            status: 'ok',
+            unchanged: false,
+            revision: 'cur-rev-7',
+            itemCount: 1,
+            compactedCount: 1,
+            items: [{ id: 'pre-7', idx: 0, role: 'user', text: '压缩前测试消息', beforeCompact: true }],
+          },
+        },
+      },
+      ctx.docToken
+    );
+    assert.equal(ok, true);
+    const updatedCtx = env.win.__agHudReadPageContext();
+    assert.equal(updatedCtx.historyRevision, 'proj-rev-1');
+    assert.equal(updatedCtx.currentHistoryRevision, 'cur-rev-7');
+  } finally {
+    try {
+      env.win.__agZhCleanup?.();
+    } finally {
+      timers.clearAll();
+    }
+  }
+});
+
+test('Codex 审查回归 1：消息被压缩离开 DOM 后，标星仍通过稳定归档 ID 完整保留', () => {
+  const domEl = { tagName: 'DIV', isConnected: true };
+  const archiveItems = [
+    {
+      id: 'stable-arc-42',
+      idx: 42,
+      role: 'user',
+      text: '这条重要指令以后可能会被压缩出 DOM',
+      urls: [],
+      attachments: [],
+      beforeCompact: false,
+    },
+  ];
+  const domItems = [
+    {
+      id: 'temp-dom-hash-42',
+      role: 'user',
+      text: '这条重要指令以后可能会被压缩出 DOM',
+      urls: [],
+      attachments: [],
+      el: domEl,
+    },
+  ];
+
+  // 1) 在 DOM 中时进行融合与标星
+  const mergedLive = mergeCurrentConversationItems(domItems, archiveItems);
+  assert.equal(mergedLive[0].id, 'stable-arc-42', '融合命中时必须优先保留稳定的归档 ID');
+  const starMap = new Map();
+  const starStore = createNavigatorStarStore({
+    storageKey: 'codexStarRegress',
+    readStorage: (k) => (starMap.has(k) ? starMap.get(k) : null),
+    writeStorage: (k, v) => starMap.set(k, v),
+  });
+  assert.equal(starStore.toggleStar('conv-star', mergedLive[0].id), true);
+
+  // 2) 消息被压缩离开 DOM，仅剩归档记录
+  const compactedArchive = archiveItems.map((it) => ({ ...it, beforeCompact: true }));
+  const mergedAfterCompact = mergeCurrentConversationItems([], compactedArchive);
+  assert.equal(mergedAfterCompact[0].inDom, false);
+  assert.equal(mergedAfterCompact[0].id, 'stable-arc-42');
+
+  const starredOnly = filterAndRankSearchItems(mergedAfterCompact, {
+    starredIds: starStore.getStars('conv-star'),
+    onlyStarred: true,
+  });
+  assert.equal(starredOnly.length, 1, '压缩离开 DOM 后 onlyStarred 仍须命中原标星消息');
+  assert.equal(starredOnly[0].id, 'stable-arc-42');
+});
+
+test('Codex 审查回归 2：切换会话调用 syncLayout 立即清空旧会话 currentMessages/批注态，绝不串写便签', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-switch-A' });
+  const annotCalls = [];
+
+  await withNavigatorGlobals(env, async () => {
+    let activeConv = 'conv-switch-A';
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      addToAnnotator: (payload) => {
+        annotCalls.push({ conv: activeConv, ...payload });
+        return true;
+      },
+      getConversationId: () => activeConv,
+    });
+
+    try {
+      ctrl.start();
+      ctrl.updateProjectHistory({
+        status: 'ok',
+        revision: 'proj-A',
+        projectLabel: 'ProjA',
+        itemCount: 0,
+        items: [],
+        current: {
+          status: 'ok',
+          revision: 'cur-A',
+          itemCount: 1,
+          compactedCount: 1,
+          items: [
+            {
+              id: 'archived-only-A-unique',
+              idx: 0,
+              role: 'user',
+              text: 'archived-only-A-unique 这是会话 A 独有的归档原文',
+              urls: [],
+              attachments: [],
+              beforeCompact: true,
+            },
+          ],
+        },
+      });
+
+      // 在会话 A 打开搜索并查出仅归档条目，展开就地批注框
+      ctrl.openSearch('current');
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+      input.value = 'archived-only-A-unique';
+      input.dispatchEvent({ type: 'input', target: input });
+      const cardsA = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(cardsA.length, 1);
+      cardsA[0].querySelectorAll('.nav-act-btn')[1].click();
+      assert.ok(modalHost.shadowRoot.querySelector('.nav-inline-input'), '会话 A 应已展开批注输入框');
+
+      // 切换到会话 B 并调用 syncLayout()
+      activeConv = 'conv-switch-B';
+      ctrl.syncLayout();
+
+      // 搜索结果不再包含会话 A 的归档条目，且批注输入态已被清空
+      assert.equal(
+        modalHost.shadowRoot.querySelectorAll('.nav-item').length,
+        0,
+        '切到会话 B 后搜索结果绝不可残留会话 A 的 archived-only-A-unique'
+      );
+      assert.equal(
+        modalHost.shadowRoot.querySelector('.nav-inline-input'),
+        null,
+        '切到会话 B 后旧会话批注输入框必须被清空'
+      );
+      assert.equal(annotCalls.length, 0, '绝不得将 A 原文写入 B 的便签');
+    } finally {
+      ctrl.cleanup();
     }
   });
 });

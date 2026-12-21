@@ -160,8 +160,15 @@ export function filterAndRankSearchItems(
 
     const ts = toFiniteNumber(item.timestampMs);
     const order = toFiniteNumber(item.order);
+    const matchCount =
+      tokenLowers.length > 0
+        ? countQueryMatches(
+            [titleStr, textStr, urls.join(' '), attNames.join(' ')].join('\n'),
+            rawQuery
+          )
+        : 0;
     scored.push({
-      item,
+      item: { ...item, matchCount },
       score,
       ts,
       order,
@@ -385,6 +392,402 @@ export function createNavigatorStarStore({
       }
       persist(map);
       return nextStarred;
+    },
+  };
+}
+
+/**
+ * 统计各分词关键词在文本中的总出现次数（不区分大小写，安全防零长度死循环）。
+ */
+export function countQueryMatches(text, query) {
+  const source = String(text ?? '').toLowerCase();
+  if (!source) return 0;
+  const tokens = normalizeQueryTokens(query);
+  if (tokens.length === 0) return 0;
+
+  let total = 0;
+  for (const tk of tokens) {
+    const tkLower = tk.toLowerCase();
+    if (!tkLower) continue;
+    let pos = 0;
+    while (pos <= source.length - tkLower.length) {
+      const idx = source.indexOf(tkLower, pos);
+      if (idx === -1) break;
+      total += 1;
+      pos = idx + tkLower.length;
+    }
+  }
+  return total;
+}
+
+function normalizeMatchText(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function mergeUniqueUrls(listA, listB, maxLen = 20) {
+  const seen = new Set();
+  const out = [];
+  for (const src of [listA, listB]) {
+    if (!Array.isArray(src)) continue;
+    for (const raw of src) {
+      const s = String(raw ?? '').trim();
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      out.push(s);
+      if (out.length >= maxLen) return out;
+    }
+  }
+  return out;
+}
+
+function mergeUniqueAttachments(listA, listB, maxLen = 30) {
+  const seen = new Set();
+  const out = [];
+  for (const src of [listA, listB]) {
+    if (!Array.isArray(src)) continue;
+    for (const att of src) {
+      if (!att) continue;
+      const name = typeof att === 'string' ? att.trim() : String(att.name ?? '').trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      out.push(typeof att === 'string' ? { name, kind: 'file' } : att);
+      if (out.length >= maxLen) return out;
+    }
+  }
+  return out;
+}
+
+/**
+ * 将 SQLite 归档历史（含压缩前/未渲染早期消息）与实时 DOM 节点智能融合。
+ * 配对规则：同 role + 标准化文本（完全相等或前 64 字符相等），从近到远一一配对且不重复配对。
+ */
+export function mergeCurrentConversationItems(domItems, archiveItems) {
+  const domList = Array.isArray(domItems)
+    ? domItems.filter((it) => it && typeof it === 'object')
+    : [];
+  const arcList = Array.isArray(archiveItems)
+    ? archiveItems
+        .filter((it) => it && typeof it === 'object')
+        .map((it, origPos) => ({ it, origPos }))
+        .sort((a, b) => {
+          const ia = toFiniteNumber(a.it.idx);
+          const ib = toFiniteNumber(b.it.idx);
+          if (ia !== null && ib !== null && ia !== ib) return ia - ib;
+          if (ia !== null && ib === null) return -1;
+          if (ia === null && ib !== null) return 1;
+          return a.origPos - b.origPos;
+        })
+        .map((entry) => entry.it)
+    : [];
+
+  if (arcList.length === 0) {
+    let userIdx = 0;
+    return domList.map((d, i) => {
+      const role = d.role === 'user' ? 'user' : 'assistant';
+      return {
+        ...d,
+        role,
+        el: d.el ?? null,
+        inDom: Boolean(d.el),
+        beforeCompact: Boolean(d.beforeCompact),
+        urls: Array.isArray(d.urls) ? d.urls : [],
+        attachments: Array.isArray(d.attachments) ? d.attachments : [],
+        order: i,
+        userIndex: role === 'user' ? ++userIdx : 0,
+      };
+    });
+  }
+
+  const domNorms = domList.map((d) => normalizeMatchText(d.text));
+  const arcNorms = arcList.map((a) => normalizeMatchText(a.text));
+  const matchedDomByArc = new Array(arcList.length).fill(-1);
+  const usedDom = new Set();
+
+  // 第一轮：从近到远按标准化全文精确配对，避免重复短词（如“继续”）误配到早期消息
+  for (let ai = arcList.length - 1; ai >= 0; ai -= 1) {
+    const aRole = arcList[ai].role === 'user' ? 'user' : 'assistant';
+    const aNorm = arcNorms[ai];
+    if (!aNorm) continue;
+    for (let di = domList.length - 1; di >= 0; di -= 1) {
+      if (usedDom.has(di)) continue;
+      const dRole = domList[di].role === 'user' ? 'user' : 'assistant';
+      if (dRole !== aRole) continue;
+      if (domNorms[di] === aNorm) {
+        matchedDomByArc[ai] = di;
+        usedDom.add(di);
+        break;
+      }
+    }
+  }
+
+  // 第二轮：从近到远按标准化前 64 字符配对（处理截断或末尾微差异的长消息）
+  for (let ai = arcList.length - 1; ai >= 0; ai -= 1) {
+    if (matchedDomByArc[ai] !== -1) continue;
+    const aRole = arcList[ai].role === 'user' ? 'user' : 'assistant';
+    const aNorm = arcNorms[ai];
+    if (!aNorm) continue;
+    const aPrefix = aNorm.slice(0, 64);
+    for (let di = domList.length - 1; di >= 0; di -= 1) {
+      if (usedDom.has(di)) continue;
+      const dRole = domList[di].role === 'user' ? 'user' : 'assistant';
+      if (dRole !== aRole) continue;
+      const dNorm = domNorms[di];
+      if (!dNorm) continue;
+      if (dNorm.slice(0, 64) === aPrefix && (aNorm.length >= 64 || dNorm.length >= 64 || aNorm === dNorm)) {
+        matchedDomByArc[ai] = di;
+        usedDom.add(di);
+        break;
+      }
+    }
+  }
+
+  const merged = [];
+  for (let ai = 0; ai < arcList.length; ai += 1) {
+    const arc = arcList[ai];
+    const role = arc.role === 'user' ? 'user' : 'assistant';
+    const di = matchedDomByArc[ai];
+    if (di !== -1) {
+      const dom = domList[di];
+      const arcText = String(arc.text ?? '');
+      const domText = String(dom.text ?? '');
+      merged.push({
+        ...arc,
+        ...dom,
+        id: arc.id || dom.id || `arc-${ai}`,
+        role,
+        text: domText.length >= arcText.length ? domText : arcText,
+        urls: mergeUniqueUrls(dom.urls, arc.urls),
+        attachments: mergeUniqueAttachments(dom.attachments, arc.attachments),
+        timestampMs: toFiniteNumber(dom.timestampMs) ?? toFiniteNumber(arc.timestampMs) ?? null,
+        el: dom.el ?? null,
+        inDom: true,
+        beforeCompact: Boolean(arc.beforeCompact),
+      });
+    } else {
+      merged.push({
+        ...arc,
+        id: String(arc.id || `arc-${ai}`),
+        role,
+        text: String(arc.text ?? ''),
+        urls: mergeUniqueUrls(arc.urls, []),
+        attachments: mergeUniqueAttachments(arc.attachments, []),
+        timestampMs: toFiniteNumber(arc.timestampMs) ?? null,
+        el: null,
+        inDom: false,
+        beforeCompact: Boolean(arc.beforeCompact),
+      });
+    }
+  }
+
+  // 追加仅存在于实时 DOM（尚未落盘）的最新消息
+  for (let di = 0; di < domList.length; di += 1) {
+    if (usedDom.has(di)) continue;
+    const dom = domList[di];
+    const role = dom.role === 'user' ? 'user' : 'assistant';
+    merged.push({
+      ...dom,
+      role,
+      el: dom.el ?? null,
+      inDom: true,
+      beforeCompact: false,
+      urls: mergeUniqueUrls(dom.urls, []),
+      attachments: mergeUniqueAttachments(dom.attachments, []),
+    });
+  }
+
+  let userIdx = 0;
+  return merged.map((item, i) => ({
+    ...item,
+    order: i,
+    userIndex: item.role === 'user' ? ++userIdx : 0,
+  }));
+}
+
+export const DEFAULT_NAV_SHORTCUT = Object.freeze({
+  code: 'KeyK',
+  key: 'k',
+  meta: true,
+  shift: true,
+  alt: false,
+  ctrl: false,
+});
+
+const MODIFIER_ONLY_KEYS = new Set([
+  'meta',
+  'control',
+  'ctrl',
+  'alt',
+  'option',
+  'shift',
+  'capslock',
+  'dead',
+  'unidentified',
+  'process',
+]);
+
+const MODIFIER_ONLY_CODES = new Set([
+  'MetaLeft',
+  'MetaRight',
+  'ControlLeft',
+  'ControlRight',
+  'AltLeft',
+  'AltRight',
+  'ShiftLeft',
+  'ShiftRight',
+  'CapsLock',
+]);
+
+const SHORTCUT_CODE_LABELS = {
+  Space: 'Space',
+  Enter: '↩',
+  Escape: 'Esc',
+  Backspace: '⌫',
+  Delete: '⌦',
+  Tab: '⇥',
+  ArrowUp: '↑',
+  ArrowDown: '↓',
+  ArrowLeft: '←',
+  ArrowRight: '→',
+  Slash: '/',
+  Period: '.',
+  Comma: ',',
+  Semicolon: ';',
+  Quote: "'",
+  Backquote: '`',
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+};
+
+function sanitizeShortcut(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const meta = Boolean(raw.meta);
+  const shift = Boolean(raw.shift);
+  const alt = Boolean(raw.alt);
+  const ctrl = Boolean(raw.ctrl);
+  if (!meta && !ctrl && !alt) return null;
+
+  const code = typeof raw.code === 'string' ? raw.code.trim() : '';
+  const key = typeof raw.key === 'string' ? raw.key.trim().toLowerCase() : '';
+  if (!code && !key) return null;
+  if (code && MODIFIER_ONLY_CODES.has(code)) return null;
+  if (key && MODIFIER_ONLY_KEYS.has(key)) return null;
+  if (code.length > 32 || key.length > 24) return null;
+
+  return { code, key, meta, shift, alt, ctrl };
+}
+
+/**
+ * 将键盘事件规范化为快捷键配置对象；非合法组合（如仅修饰键、无 ⌘/⌃/⌥ 或 IME 组合态）返回 null。
+ */
+export function normalizeShortcutEvent(e) {
+  if (!e || typeof e !== 'object') return null;
+  if (e.isComposing || e.keyCode === 229) return null;
+  return sanitizeShortcut({
+    code: e.code || '',
+    key: e.key || '',
+    meta: e.metaKey,
+    shift: e.shiftKey,
+    alt: e.altKey,
+    ctrl: e.ctrlKey,
+  });
+}
+
+/**
+ * 判断键盘事件是否命中给定快捷键配置。
+ */
+export function matchesShortcutEvent(e, shortcut) {
+  if (!e || typeof e !== 'object') return false;
+  if (e.isComposing || e.keyCode === 229) return false;
+  const s = sanitizeShortcut(shortcut) || DEFAULT_NAV_SHORTCUT;
+  if (Boolean(e.metaKey) !== s.meta) return false;
+  if (Boolean(e.shiftKey) !== s.shift) return false;
+  if (Boolean(e.altKey) !== s.alt) return false;
+  if (Boolean(e.ctrlKey) !== s.ctrl) return false;
+
+  const eCode = typeof e.code === 'string' ? e.code.trim() : '';
+  if (s.code && eCode) {
+    return eCode === s.code;
+  }
+  const eKey = typeof e.key === 'string' ? e.key.trim().toLowerCase() : '';
+  return Boolean(s.key) && eKey === s.key;
+}
+
+/**
+ * 格式化为 Mac 风格快捷键文案（如 ⌘⇧K、⌃⌥F）。
+ */
+export function formatShortcutLabel(shortcut) {
+  const s = sanitizeShortcut(shortcut) || DEFAULT_NAV_SHORTCUT;
+  let prefix = '';
+  if (s.meta) prefix += '⌘';
+  if (s.ctrl) prefix += '⌃';
+  if (s.alt) prefix += '⌥';
+  if (s.shift) prefix += '⇧';
+
+  let keyLabel = '';
+  if (s.code && /^Key([A-Z])$/.test(s.code)) {
+    keyLabel = s.code.slice(3);
+  } else if (s.code && /^Digit([0-9])$/.test(s.code)) {
+    keyLabel = s.code.slice(5);
+  } else if (s.code && SHORTCUT_CODE_LABELS[s.code]) {
+    keyLabel = SHORTCUT_CODE_LABELS[s.code];
+  } else if (s.key === ' ') {
+    keyLabel = 'Space';
+  } else if (s.key) {
+    keyLabel = s.key.length === 1 ? s.key.toUpperCase() : s.key;
+  } else {
+    keyLabel = s.code;
+  }
+  return `${prefix}${keyLabel}`;
+}
+
+/**
+ * 跨窗口实时同步的快捷键持久化存储；每次读取最新存储，非法值自动回退默认 ⌘⇧K。
+ */
+export function createShortcutStore({
+  storageKey = 'agZhNavShortcutV1',
+  readStorage = (key) => {
+    try {
+      return globalThis.window?.localStorage?.getItem(key) ?? null;
+    } catch {
+      return null;
+    }
+  },
+  writeStorage = (key, value) => {
+    try {
+      globalThis.window?.localStorage?.setItem(key, value);
+    } catch {}
+  },
+} = {}) {
+  return {
+    get() {
+      try {
+        const raw = readStorage(storageKey);
+        if (!raw) return { ...DEFAULT_NAV_SHORTCUT };
+        const parsed = JSON.parse(raw);
+        const valid = sanitizeShortcut(parsed);
+        return valid ? valid : { ...DEFAULT_NAV_SHORTCUT };
+      } catch {
+        return { ...DEFAULT_NAV_SHORTCUT };
+      }
+    },
+
+    set(shortcut) {
+      const valid = sanitizeShortcut(shortcut);
+      if (!valid) return null;
+      try {
+        writeStorage(storageKey, JSON.stringify(valid));
+      } catch {}
+      return { ...valid };
+    },
+
+    reset() {
+      try {
+        writeStorage(storageKey, JSON.stringify(DEFAULT_NAV_SHORTCUT));
+      } catch {}
+      return { ...DEFAULT_NAV_SHORTCUT };
     },
   };
 }

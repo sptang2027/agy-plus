@@ -438,6 +438,7 @@ test('collects the JSON contract and independently isolates a broken SQLite or q
     projectHistory: {
       status: 'empty', unchanged: false, revision: '', projectKey: null, projectLabel: '',
       conversationCount: 0, itemCount: 0, items: [],
+      current: { status: 'empty', unchanged: false, revision: '', itemCount: 0, compactedCount: 0, items: [] },
     },
   });
   assert.ok(Number.isSafeInteger(snapshot.updatedAtMs));

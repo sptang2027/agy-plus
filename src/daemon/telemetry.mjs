@@ -32,7 +32,14 @@ export function createDesktopTelemetryCollector(options = {}) {
   });
 
   return {
-    async collect({ conversationId, activeModelName, budgetUpdate = null, historyRevision = '', includeProjectHistory = true } = {}) {
+    async collect({
+      conversationId,
+      activeModelName,
+      budgetUpdate = null,
+      historyRevision = '',
+      currentHistoryRevision = '',
+      includeProjectHistory = true,
+    } = {}) {
       const id = isValidConversationId(conversationId) ? conversationId : null;
       const [quota, { isGenerating, ...context }, projectHistory] = await Promise.all([
         Promise.resolve().then(() => fetchQuota({ activeModelName })).catch(() => ({
@@ -58,10 +65,14 @@ export function createDesktopTelemetryCollector(options = {}) {
           isGenerating: false,
         })),
         Promise.resolve().then(() => collectProjectHistory({
-          conversationId: id, knownRevision: historyRevision, enabled: includeProjectHistory,
+          conversationId: id,
+          knownRevision: historyRevision,
+          currentKnownRevision: currentHistoryRevision,
+          enabled: includeProjectHistory,
         })).catch(() => ({
           status: 'unavailable', unchanged: false, revision: '', projectKey: null, projectLabel: '',
           conversationCount: 0, itemCount: 0, items: [],
+          current: { status: 'unavailable', unchanged: false, revision: '', itemCount: 0, compactedCount: 0, items: [] },
         })),
       ]);
       const apiUsage = await Promise.resolve()

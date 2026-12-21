@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -82,7 +82,15 @@ function makeConversation(dir, id, options = {}) {
   }
 }
 
-const empty = status => ({ status, unchanged: false, revision: '', projectKey: null, projectLabel: '', conversationCount: 0, itemCount: 0, items: [] });
+const empty = status => ({
+  status, unchanged: false, revision: '', projectKey: null, projectLabel: '',
+  conversationCount: 0, itemCount: 0, items: [],
+  current: { status, unchanged: false, revision: '', itemCount: 0, compactedCount: 0, items: [] },
+});
+const disabled = {
+  status: 'disabled', unchanged: true, revision: '',
+  current: { status: 'disabled', unchanged: true, revision: '', itemCount: 0, compactedCount: 0 },
+};
 const ids = result => result.items.map(item => item.conversationId);
 
 test('归并优先级覆盖 slug、remote、worktree、备用 URI 与普通目录隔离', sqliteOpt, t => {
@@ -119,7 +127,13 @@ test('归并优先级覆盖 slug、remote、worktree、备用 URI 与普通目�
   assert.equal(directory.projectKey, 'dir:/Users/test/My Project');
   assert.equal(directory.projectLabel, 'My Project');
   assert.deepEqual(ids(directory), ['dirOld']);
-  assert.deepEqual(collect({ conversationId: 'noProject' }), empty('empty'));
+  const noProject = collect({ conversationId: 'noProject' });
+  assert.equal(noProject.status, 'empty');
+  assert.equal(noProject.projectKey, null);
+  assert.deepEqual(noProject.items, []);
+  assert.equal(noProject.current.status, 'ok');
+  assert.equal(noProject.current.itemCount, 1);
+  assert.equal(noProject.current.items[0].text, 'message noProject');
 });
 
 test('提取原话、附件、可见 AI 回复与完整链接，按指定时间戳顺序回退', sqliteOpt, t => {
@@ -153,13 +167,13 @@ test('提取原话、附件、可见 AI 回复与完整链接，按指定时间�
   const byId = new Map(result.items.map(item => [item.id, item]));
   assert.deepEqual(byId.get('history:1'), {
     id: 'history:1', conversationId: 'history', convTitle: expectedTitle, branch: 'feature', role: 'user',
-    text: longText.slice(0, 500), urls: ['https://example.com/a', 'https://example.com/b'],
+    text: longText, urls: ['https://example.com/a', 'https://example.com/b'],
     attachments: [{ name: 'source.png', mimeType: 'image/png' }, { name: 'report.pdf', mimeType: 'application/pdf' }],
     timestampMs: (SECONDS + 1) * 1000,
   });
   assert.deepEqual(byId.get('history:2'), {
     id: 'history:2', conversationId: 'history', convTitle: expectedTitle, branch: 'feature', role: 'assistant',
-    text: '乙'.repeat(420), urls: ['https://example.com/answer'], attachments: [], timestampMs: (SECONDS + 2) * 1000,
+    text: '乙'.repeat(430) + ' https://example.com/answer！', urls: ['https://example.com/answer'], attachments: [], timestampMs: (SECONDS + 2) * 1000,
   });
   assert.equal(byId.get('history:5').text, '');
   assert.deepEqual(byId.get('history:5').attachments, [{ name: 'only.txt', mimeType: 'text/plain' }]);
@@ -209,6 +223,7 @@ test('增量缓存未修改库零重读，更新、删除、切换项目会刷�
   assert.deepEqual(collect({ conversationId: 'current', knownRevision: first.revision }), {
     status: 'ok', unchanged: true, revision: first.revision, projectKey: first.projectKey, projectLabel: first.projectLabel,
     conversationCount: 1, itemCount: 1,
+    current: first.current,
   });
   assert.equal(opened.length, 3);
   const db = new DatabaseSync(join(dir, 'history.db'));
@@ -231,7 +246,12 @@ test('增量缓存未修改库零重读，更新、删除、切换项目会刷�
   assert.equal(other.unchanged, false);
   assert.equal(other.projectKey, 'git:another/repo');
   assert.notEqual(other.revision, deleted.revision);
-  assert.equal(opened.length, 4);
+  assert.equal(other.current.status, 'ok');
+  assert.equal(other.current.items[0].text, 'message other');
+  // 切换当前会话时：other.db 以 current 全量模式重读一次，原先仅在 currentCache 的 current.db 以轻量历史模式读入 fileCache 一次；再次查询零重读。
+  assert.equal(opened.length, 6);
+  assert.equal(collect({ conversationId: 'other', knownRevision: other.revision, currentKnownRevision: other.current.revision }).current.unchanged, true);
+  assert.equal(opened.length, 6);
   assert.deepEqual(readdirSync(dir).sort(), ['current.db', 'other.db']);
 });
 
@@ -253,7 +273,7 @@ test('损坏、缺失、超限、符号链接及不安全日志文件互相隔�
   }
   const before = readdirSync(dir).sort();
   const collect = createProjectHistoryCollector({ conversationsDir: dir, maxDbBytes });
-  assert.deepEqual(collect({ conversationId: 'current', enabled: false }), { status: 'disabled', unchanged: true, revision: '' });
+  assert.deepEqual(collect({ conversationId: 'current', enabled: false }), disabled);
   for (const conversationId of ['../unsafe', 'missing', 'corrupt', 'symlink', 'oversize', 'journal', 'walNoShm']) {
     assert.deepEqual(collect({ conversationId }), empty('empty'));
   }
@@ -261,7 +281,7 @@ test('损坏、缺失、超限、符号链接及不安全日志文件互相隔�
   assert.deepEqual(readdirSync(dir).sort(), before);
   const unavailable = createProjectHistoryCollector({ conversationsDir: dir, DatabaseSyncCtor: null });
   assert.deepEqual(unavailable({ conversationId: 'current' }), empty('unavailable'));
-  assert.deepEqual(unavailable({ conversationId: 'current', enabled: false }), { status: 'disabled', unchanged: true, revision: '' });
+  assert.deepEqual(unavailable({ conversationId: 'current', enabled: false }), disabled);
 });
 
 test('WAL 增量更新与 immutable URI 兼容降级均采用只读打开', sqliteOpt, t => {
@@ -330,8 +350,8 @@ test('桌面遥测集成透传 revision、禁用门控，并隔离历史采集�
   const unchanged = await collect({ conversationId: 'current', historyRevision: first.projectHistory.revision });
   assert.equal(unchanged.projectHistory.unchanged, true);
   assert.ok(!('items' in unchanged.projectHistory));
-  const disabled = await collect({ conversationId: 'current', includeProjectHistory: false });
-  assert.deepEqual(disabled.projectHistory, { status: 'disabled', unchanged: true, revision: '' });
+  const disabledRes = await collect({ conversationId: 'current', includeProjectHistory: false });
+  assert.deepEqual(disabledRes.projectHistory, disabled);
 
   const unavailable = createDesktopTelemetryCollector({ ...options, projectHistory: { DatabaseSyncCtor: null } });
   const noSqlite = await unavailable.collect({ conversationId: 'current' });
@@ -350,7 +370,7 @@ test('CDP 在仅开启导航器时推送历史，两项均关闭时跳过采集'
   const originalWebSocket = globalThis.WebSocket;
   t.after(() => { globalThis.WebSocket = originalWebSocket; });
   let pageCtx = { hasComposer: true, hudEnabled: false, navigatorEnabled: true, docToken: 'doc',
-    conversationId: 'current', historyRevision: 'abc123' };
+    conversationId: 'current', historyRevision: 'abc123', currentHistoryRevision: 'cur456' };
   const expressions = [];
   class FixtureWebSocket extends EventTarget {
     static OPEN = 1;
@@ -379,13 +399,189 @@ test('CDP 在仅开启导航器时推送历史，两项均关闭时跳过采集'
     { targetUrl: 'http://127.0.0.1:5123' });
   assert.equal(await push(), true);
   assert.deepEqual(calls[0], { conversationId: 'current', activeModelName: '', budgetUpdate: null,
-    historyRevision: 'abc123', includeProjectHistory: true });
+    historyRevision: 'abc123', currentHistoryRevision: 'cur456', includeProjectHistory: true });
   assert.match(expressions[1], /__agHudUpdate\(\{"projectHistory":\{"status":"ok"\}\}, "doc"\)/);
   pageCtx = { ...pageCtx, navigatorEnabled: false };
   assert.equal(await push(), false);
   assert.equal(calls.length, 1);
-  pageCtx = { ...pageCtx, hudEnabled: true, historyRevision: 42 };
+  pageCtx = { ...pageCtx, hudEnabled: true, historyRevision: 42, currentHistoryRevision: 99 };
   assert.equal(await push(), true);
   assert.equal(calls[1].includeProjectHistory, false);
   assert.equal(calls[1].historyRevision, '');
+  assert.equal(calls[1].currentHistoryRevision, '');
+});
+
+test('当前会话全量保留压缩前消息、支持无 projectKey 采集、独立 revision 短路与长文本不截断', sqliteOpt, t => {
+  const dir = tempDir(t);
+  const slug = 'owner/repo';
+  const histTail = '历史末尾关键词-HIST-OK';
+  const histLong = `${'甲'.repeat(1800)}${histTail}`;
+  const curTail = '当前末尾关键词-CUR-OK';
+  const curLong = `${'乙'.repeat(4500)}${curTail}`;
+  makeConversation(dir, 'current', { slug, steps: [
+    { text: '最早的压缩前用户消息', seconds: SECONDS + 1 },
+    { role: 'assistant', text: curLong, seconds: SECONDS + 2 },
+    { stepType: 23, text: 'compact checkpoint 1', seconds: SECONDS + 3 },
+    { role: 'assistant', text: '  ', toolOnly: true, seconds: SECONDS + 4 },
+    { text: '  ', seconds: SECONDS + 5 },
+    { text: '压缩后继续提问', seconds: SECONDS + 6 },
+    { stepType: 23, text: 'compact checkpoint 2', seconds: SECONDS + 7 },
+    { role: 'assistant', text: '最新回复', seconds: SECONDS + 8 },
+  ] });
+  makeConversation(dir, 'history', { slug, steps: [
+    { text: histLong, seconds: SECONDS + 10 },
+  ] });
+  makeConversation(dir, 'orphan', { steps: [
+    { text: '无项目早期消息', seconds: SECONDS + 1 },
+    { stepType: 23, text: 'compact', seconds: SECONDS + 2 },
+    { role: 'assistant', text: '无项目最新回复', seconds: SECONDS + 3 },
+  ] });
+
+  const collect = createProjectHistoryCollector({ conversationsDir: dir });
+  const first = collect({ conversationId: 'current' });
+  assert.equal(first.status, 'ok');
+  assert.equal(first.items[0].text, histLong);
+  assert.ok(first.items[0].text.endsWith(histTail));
+  assert.equal(first.current.status, 'ok');
+  assert.equal(first.current.unchanged, false);
+  assert.match(first.current.revision, /^[0-9a-f]{12}$/);
+  assert.equal(first.current.compactedCount, 2);
+  assert.equal(first.current.itemCount, 4);
+  assert.deepEqual(first.current.items.map(item => item.idx), [1, 2, 6, 8]);
+  assert.deepEqual(first.current.items.map(item => item.beforeCompact), [true, true, true, false]);
+  assert.equal(first.current.items[0].text, '最早的压缩前用户消息');
+  assert.equal(first.current.items[1].text, curLong);
+  assert.ok(first.current.items[1].text.endsWith(curTail));
+
+  // currentKnownRevision 独立短路，不影响同项目历史。
+  const shortCircuit = collect({ conversationId: 'current', currentKnownRevision: first.current.revision });
+  assert.equal(shortCircuit.unchanged, false);
+  assert.equal(shortCircuit.items.length, 1);
+  assert.deepEqual(shortCircuit.current, {
+    status: 'ok',
+    unchanged: true,
+    revision: first.current.revision,
+    itemCount: 4,
+    compactedCount: 2,
+  });
+  assert.ok(!('items' in shortCircuit.current));
+
+  // 无 projectKey 的当前会话仍正常返回 current.status === 'ok' 与 items。
+  const orphan = collect({ conversationId: 'orphan' });
+  assert.equal(orphan.status, 'empty');
+  assert.equal(orphan.projectKey, null);
+  assert.deepEqual(orphan.items, []);
+  assert.equal(orphan.current.status, 'ok');
+  assert.equal(orphan.current.compactedCount, 1);
+  assert.deepEqual(orphan.current.items.map(item => item.beforeCompact), [true, false]);
+});
+
+test('maxDbBytes 默认提升至 256 MiB', sqliteOpt, t => {
+  const dir = tempDir(t);
+  const slug = 'owner/repo';
+  const TWO_FIFTY_SIX_MIB = 256 * 1024 * 1024;
+  makeConversation(dir, 'base', { slug, steps: [{ text: '256MiB 边界测试', seconds: SECONDS }] });
+  const exactPath = join(dir, 'exact.db');
+  const overPath = join(dir, 'over.db');
+  copyFileSync(join(dir, 'base.db'), exactPath);
+  copyFileSync(join(dir, 'base.db'), overPath);
+  truncateSync(exactPath, TWO_FIFTY_SIX_MIB);
+  truncateSync(overPath, TWO_FIFTY_SIX_MIB + 1);
+  assert.equal(statSync(exactPath).size, TWO_FIFTY_SIX_MIB);
+  assert.equal(statSync(overPath).size, TWO_FIFTY_SIX_MIB + 1);
+
+  const collect = createProjectHistoryCollector({ conversationsDir: dir });
+  const ok = collect({ conversationId: 'exact' });
+  assert.equal(ok.current.status, 'ok');
+  assert.equal(ok.current.items[0].text, '256MiB 边界测试');
+  assert.deepEqual(collect({ conversationId: 'over' }), empty('empty'));
+});
+
+test('AI 回复提取 Markdown 图片与文件附件并去重，默认容量上限覆盖超长回顾', sqliteOpt, t => {
+  const dir = tempDir(t);
+  const slug = 'owner/repo';
+  // AI 回复：Markdown 图片（有/无 alt）、带路径/URL/中文文件名、重复项与 20 条上限。
+  const mdReply = [
+    '已生成 ![封面图](/tmp/out/cover.png "预览") 和 ![](https://example.com/assets/diagram.webp?v=2)',
+    '重复出现 cover.png 与 DIAGRAM.WEBP 应去重。',
+    '附件包含 /Users/tang/docs/设计说明.pdf 以及 report_01.jpg、demo.gif、photo.jpeg。',
+    '忽略无扩展名或非目标文件 foo.png.bak 和 .png。',
+  ].join('\n');
+  makeConversation(dir, 'current', { slug, steps: [
+    { role: 'assistant', text: mdReply, seconds: SECONDS + 1 },
+  ] });
+  const manyFiles = Array.from({ length: 25 }, (_, i) => `shot_${i}.png`).join(' ');
+  makeConversation(dir, 'history', { slug, steps: [
+    { role: 'assistant', text: `批量输出：${manyFiles}`, seconds: SECONDS + 2 },
+  ] });
+
+  const collect = createProjectHistoryCollector({ conversationsDir: dir });
+  const res = collect({ conversationId: 'current' });
+  assert.deepEqual(res.current.items[0].attachments, [
+    { name: '封面图', mimeType: 'image/png' },
+    { name: 'diagram.webp', mimeType: 'image/webp' },
+    { name: '设计说明.pdf', mimeType: 'application/pdf' },
+    { name: 'report_01.jpg', mimeType: 'image/jpeg' },
+    { name: 'demo.gif', mimeType: 'image/gif' },
+    { name: 'photo.jpeg', mimeType: 'image/jpeg' },
+  ]);
+  assert.equal(res.items[0].attachments.length, 20);
+  assert.equal(res.items[0].attachments[0].name, 'shot_0.png');
+  assert.equal(res.items[0].attachments[19].name, 'shot_19.png');
+
+  // 新容量默认值：maxCurrentItems=2000, maxConversations=80, maxItemsPerConv=200, maxTotalItems=1500。
+  const capDir = tempDir(t);
+  const currentSteps = Array.from({ length: 2050 }, (_, i) => ({
+    role: i % 2 === 0 ? 'user' : 'assistant',
+    text: `m${i}`,
+    seconds: SECONDS + i,
+  }));
+  makeConversation(capDir, 'bigCurrent', { slug, steps: currentSteps });
+  const histSteps = Array.from({ length: 210 }, (_, i) => ({
+    role: 'user',
+    text: `h${i}`,
+    seconds: SECONDS + i,
+  }));
+  makeConversation(capDir, 'bigHist', { slug, steps: histSteps });
+  const capRes = createProjectHistoryCollector({ conversationsDir: capDir })({ conversationId: 'bigCurrent' });
+  assert.equal(capRes.current.itemCount, 2000);
+  assert.equal(capRes.current.items[0].idx, 51);
+  assert.equal(capRes.current.items[1999].idx, 2050);
+  assert.equal(capRes.itemCount, 200);
+  assert.equal(capRes.items[0].text, 'h209');
+  assert.equal(capRes.items[199].text, 'h10');
+});
+
+test('maxConversations=80 与 maxTotalItems=1500 默认上限生效', sqliteOpt, t => {
+  const dir = tempDir(t);
+  const slug = 'owner/repo';
+  makeConversation(dir, 'current', { slug, steps: [{ text: 'cur', seconds: SECONDS }] });
+  // 创建 82 个同项目历史会话，每个 20 条（合计 1640 条），按默认上限应选最新 80 个会话并截断到 1500 条。
+  for (let c = 1; c <= 82; c++) {
+    const steps = Array.from({ length: 20 }, (_, i) => ({
+      text: `c${c}-${i}`,
+      seconds: SECONDS + c * 100 + i,
+    }));
+    makeConversation(dir, `hist${String(c).padStart(2, '0')}`, { slug, steps });
+  }
+  const res = createProjectHistoryCollector({ conversationsDir: dir })({ conversationId: 'current' });
+  assert.equal(res.conversationCount, 80);
+  assert.equal(res.itemCount, 1500);
+});
+
+test('AI 回复附件提取对 120,000 字符连续无空格长文本保持线性时间且准确提取结尾图片', sqliteOpt, t => {
+  const dir = tempDir(t);
+  const slug = 'owner/repo';
+  const longReply = `${'a'.repeat(120_000)} final-shot.png`;
+  makeConversation(dir, 'current', { slug, steps: [
+    { role: 'assistant', text: longReply, seconds: SECONDS + 1 },
+  ] });
+  const collect = createProjectHistoryCollector({ conversationsDir: dir });
+  const start = performance.now();
+  const res = collect({ conversationId: 'current' });
+  const elapsedMs = performance.now() - start;
+  assert.deepEqual(res.current.items[0].attachments, [
+    { name: 'final-shot.png', mimeType: 'image/png' },
+  ]);
+  assert.ok(elapsedMs < 500, `Expected < 500ms, got ${elapsedMs.toFixed(1)}ms`);
 });

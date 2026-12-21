@@ -350,6 +350,7 @@ export async function pushDesktopTelemetryToTarget(wsUrl, collector, { appMainPi
       activeModelName: pageCtx.activeModelName ?? '',
       budgetUpdate: pageCtx.budgetUpdate ?? null,
       historyRevision: typeof pageCtx.historyRevision === 'string' ? pageCtx.historyRevision : '',
+      currentHistoryRevision: typeof pageCtx.currentHistoryRevision === 'string' ? pageCtx.currentHistoryRevision : '',
       includeProjectHistory: pageCtx.navigatorEnabled !== false,
     });
     await session.call('Runtime.evaluate', {

@@ -18,12 +18,17 @@ export function createDesktopNavigatorController({
   const MODAL_ATTR = 'data-ag-nav-modal';
   const STYLE_ATTR = 'data-ag-nav-style';
   const FLASH_ATTR = 'data-ag-nav-flash';
+  const DARK_ROOT_ATTR = 'data-ag-nav-dark';
+  const KEYWORD_HL_NAME = 'ag-nav-keyword';
   const USER_MSG_SELECTOR = '[data-testid="user-message-content"]';
   const AI_MSG_SELECTOR =
     '[data-testid="planner-response-text"], [data-testid="agent-response"] [data-markdown-root], [data-message-author-role="assistant"]';
   const LONG_PRESS_MS = 450;
   const FLASH_DURATION_MS = 1800;
-  const MAX_RENDER_RESULTS = 80;
+  const KEYWORD_HL_DURATION_MS = 5000;
+  const MAX_HIGHLIGHT_RANGES = 120;
+  const MAX_SCROLL_STEPS = 6;
+  const PAGE_SIZE = 80;
 
   let enabled = isEnabled !== false;
   let lang = typeof getLang === 'function' ? (getLang() === 'en' ? 'en' : 'zh') : 'zh';
@@ -35,13 +40,16 @@ export function createDesktopNavigatorController({
   let onlyStarred = false;
   let searchQuery = '';
   let selectedIdx = 0;
+  let renderedLimit = PAGE_SIZE;
   let annotatingItemId = null;
   let annotatingDraft = '';
+  let expandedItemId = null;
+  let recordingShortcut = false;
   let hoveredNodeId = null;
   let activeUserIndex = 0;
   let lastConvId = '__default__';
 
-  let currentMessages = []; // 完整会话条目（user + assistant）
+  let currentMessages = []; // 完整会话条目（user + assistant，融合 DOM 与 SQLite 归档）
   let userNodes = []; // 时间轴用户提问节点
   let visibleResults = []; // 当前搜索浮层渲染结果
 
@@ -51,6 +59,14 @@ export function createDesktopNavigatorController({
     totalCount: 0,
     items: [],
     status: 'idle',
+  };
+
+  let currentHistoryState = {
+    revision: '',
+    itemCount: 0,
+    compactedCount: 0,
+    items: [],
+    status: 'empty',
   };
 
   let styleEl = null;
@@ -70,15 +86,20 @@ export function createDesktopNavigatorController({
   let tabCurrentBtn = null;
   let tabHistoryBtn = null;
   let historyMetaEl = null;
+  let compactBadgeEl = null;
   let filterWrap = null;
   let starOnlyBtn = null;
   let resultsEl = null;
+  let shortcutBtn = null;
   let modalToastEl = null;
 
   let scrollRaf = null;
   let refreshTimer = null;
   let flashTimer = null;
   let flashTargetEl = null;
+  let keywordHighlightTimer = null;
+  let scrollStepTimer = null;
+  let scrollToken = 0;
   let toastTimer = null;
   let longPressTimer = null;
   let longPressFired = false;
@@ -92,6 +113,31 @@ export function createDesktopNavigatorController({
           isStarred: () => false,
           toggleStar: () => false,
         };
+
+  const fallbackDefaultShortcut = {
+    code: 'KeyK',
+    key: 'k',
+    meta: true,
+    shift: true,
+    alt: false,
+    ctrl: false,
+  };
+  const shortcutStore =
+    typeof createShortcutStore === 'function'
+      ? createShortcutStore()
+      : {
+          get: () => ({ ...fallbackDefaultShortcut }),
+          set: (s) => (s ? { ...s } : null),
+          reset: () => ({ ...fallbackDefaultShortcut }),
+        };
+  let currentShortcut = shortcutStore.get();
+
+  function formatShortcutLabelSafe(sc) {
+    if (typeof formatShortcutLabel === 'function') {
+      return formatShortcutLabel(sc);
+    }
+    return '⌘⇧K';
+  }
 
   function isDesktopTopWindow() {
     try {
@@ -137,9 +183,10 @@ export function createDesktopNavigatorController({
   }
 
   function getTextLabels() {
+    const scLabel = formatShortcutLabelSafe(currentShortcut);
     if (lang === 'en') {
       return {
-        searchTip: 'Search Chat & Project History (⌘⇧K)',
+        searchTip: `Search Chat & Project History (${scLabel})`,
         searchPlaceholder: 'Search messages, URLs, files… (multi-word AND)',
         tabCurrent: 'Current Chat',
         tabHistory: 'Project History',
@@ -155,6 +202,8 @@ export function createDesktopNavigatorController({
         actionAnnotate: 'Annotate',
         actionAddNote: 'Add Note',
         actionCancel: 'Cancel',
+        actionCollapse: 'Collapse',
+        loadMore: (remaining) => `Load more (${remaining} left)`,
         annotPlaceholder: 'Add a note, e.g. we covered this earlier, please check again…',
         defaultAnnotComment: '(Please revisit this)',
         toastAddedNote: 'Added to annotation notes',
@@ -164,18 +213,30 @@ export function createDesktopNavigatorController({
         toastCopyFailed: 'Copy failed, please copy manually',
         toastStarred: 'Starred prompt',
         toastUnstarred: 'Removed star',
+        toastExpandedCollapsed: 'Message is collapsed; expanded inline',
+        toastShortcutSaved: (lbl) => `Shortcut set to ${lbl}`,
+        toastShortcutReset: (lbl) => `Reset shortcut to ${lbl}`,
+        toastShortcutNeedMod: 'Combine with ⌘ / ⌃ / ⌥',
         emptyCurrent: 'No matching messages in this chat.',
         emptyHistory: 'No matching project history yet.',
         historyWaiting: 'Waiting for project history sync…',
         starredBadge: 'Starred',
+        compactBadge: 'Incl. pre-compact',
+        earlyBadge: 'Early',
+        preCompactBadge: 'Pre-compact',
+        collapsedPreCompactLabel: 'Pre-compact / Collapsed',
+        collapsedEarlyLabel: 'Early / Collapsed',
+        matchCountBadge: (n) => `${n} match${n === 1 ? '' : 'es'}`,
         justNow: 'just now',
         hintNav: '↑↓ Select · Enter Action · ⌘Enter Annotate · Esc Close',
+        shortcutBadge: (lbl) => `Shortcut: ${lbl} · Edit`,
+        shortcutRecording: 'Press new shortcut… (Esc cancel · Backspace reset)',
         closeAria: 'Close search',
         untitledConv: 'Untitled chat',
       };
     }
     return {
-      searchTip: '搜索对话与同项目历史 (⌘⇧K)',
+      searchTip: `搜索对话与同项目历史 (${scLabel})`,
       searchPlaceholder: '搜索对话、链接 URL、附件名…（空格多词匹配）',
       tabCurrent: '当前对话',
       tabHistory: '同项目历史',
@@ -191,6 +252,8 @@ export function createDesktopNavigatorController({
       actionAnnotate: '加批注',
       actionAddNote: '加入便签',
       actionCancel: '取消',
+      actionCollapse: '收起',
+      loadMore: (remaining) => `加载更多（剩余 ${remaining} 条）`,
       annotPlaceholder: '补充一句，例如：这个之前说过，你再看一眼…',
       defaultAnnotComment: '（请再看一眼这里）',
       toastAddedNote: '已加入本轮批注便签',
@@ -200,12 +263,24 @@ export function createDesktopNavigatorController({
       toastCopyFailed: '复制失败，请手动复制',
       toastStarred: '已标星收藏',
       toastUnstarred: '已取消标星',
+      toastExpandedCollapsed: '该条已折叠，已在浮层内展开全文',
+      toastShortcutSaved: (lbl) => `快捷键已设为 ${lbl}`,
+      toastShortcutReset: (lbl) => `已恢复默认快捷键 ${lbl}`,
+      toastShortcutNeedMod: '请搭配 ⌘ / ⌃ / ⌥ 组合键',
       emptyCurrent: '当前对话没有匹配的条目',
       emptyHistory: '暂无匹配的同项目历史记录',
       historyWaiting: '同项目历史索引同步中…',
       starredBadge: '已标星',
+      compactBadge: '含压缩前历史',
+      earlyBadge: '早期',
+      preCompactBadge: '压缩前',
+      collapsedPreCompactLabel: '压缩前 / 已折叠',
+      collapsedEarlyLabel: '早期 / 已折叠',
+      matchCountBadge: (n) => `命中 ${n} 处`,
       justNow: '刚刚',
       hintNav: '↑↓ 选择 · Enter 定位/复制 · ⌘Enter 加批注 · Esc 关闭',
+      shortcutBadge: (lbl) => `快捷键: ${lbl} · 点击修改`,
+      shortcutRecording: '请按下新快捷键…（Esc 取消 · 退格恢复默认）',
       closeAria: '关闭搜索',
       untitledConv: '未命名对话',
     };
@@ -234,10 +309,12 @@ export function createDesktopNavigatorController({
     return String(el.innerText ?? el.textContent ?? '').replace(/\s+/g, ' ').trim();
   }
 
-  function extractAttachmentsFromElement(el) {
+  function extractAttachmentsFromElement(el, role = 'assistant') {
     if (!el || typeof el.querySelectorAll !== 'function') return [];
     const seen = new Set();
     const list = [];
+    let genericImgIdx = 0;
+
     const pushName = (rawName, kind) => {
       const name = String(rawName ?? '').trim();
       if (!name || seen.has(name)) return;
@@ -245,37 +322,87 @@ export function createDesktopNavigatorController({
       list.push({ name, kind: kind || 'file' });
     };
 
-    try {
-      const imgs = el.querySelectorAll('img');
-      for (const img of imgs) {
-        if (img.closest?.('[data-ag-zh-ui="1"]')) continue;
-        const alt = img.getAttribute?.('alt')?.trim();
-        if (alt) {
-          pushName(alt, 'image');
-        } else {
-          const src = String(img.getAttribute?.('src') || '');
-          const cleanPath = src.split('?')[0].split('#')[0];
-          const base = cleanPath.split('/').pop() || '';
-          pushName(base && !base.startsWith('data:') ? base : lang === 'en' ? 'Image' : '图片', 'image');
+    const isInsideOtherMessage = (node, rootEl) => {
+      let cur = node;
+      while (cur && cur !== rootEl) {
+        if (cur === el) return false;
+        if (typeof cur.matches === 'function') {
+          if (cur.matches(USER_MSG_SELECTOR) || cur.matches(AI_MSG_SELECTOR)) {
+            return true;
+          }
         }
+        cur = cur.parentElement;
       }
-    } catch {}
+      return false;
+    };
 
-    try {
-      const badges = el.querySelectorAll(
-        '[data-testid*="attachment"], [data-testid*="file-title"], .file-pill, [data-file-name], [data-file-uri]'
-      );
-      for (const b of badges) {
-        if (b.closest?.('[data-ag-zh-ui="1"]')) continue;
-        const name =
-          b.getAttribute?.('data-file-name') ||
-          b.getAttribute?.('title') ||
-          readElementText(b);
-        if (name && name.length <= 120) {
-          pushName(name, 'file');
+    const collectFromRoot = (rootEl, isParentScope) => {
+      if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+      try {
+        const imgs = rootEl.querySelectorAll('img');
+        for (const img of imgs) {
+          if (img.closest?.('[data-ag-zh-ui="1"]')) continue;
+          if (isParentScope && (el.contains?.(img) || isInsideOtherMessage(img, rootEl))) continue;
+          const alt = img.getAttribute?.('alt')?.trim();
+          if (alt) {
+            pushName(alt, 'image');
+          } else {
+            const src = String(img.getAttribute?.('src') || '');
+            const cleanPath = src.split('?')[0].split('#')[0];
+            const isInline = /^(?:data|blob):/i.test(cleanPath);
+            const base = !isInline ? cleanPath.split('/').pop() || '' : '';
+            if (base && base.length <= 120) {
+              pushName(base, 'image');
+            } else {
+              genericImgIdx += 1;
+              pushName(lang === 'en' ? `Image #${genericImgIdx}` : `图片 #${genericImgIdx}`, 'image');
+            }
+          }
+        }
+      } catch {}
+
+      try {
+        const badges = rootEl.querySelectorAll(
+          '[data-testid*="attachment"], [data-testid*="file-title"], [data-testid*="upload"], .file-pill, [data-file-name], [data-file-uri]'
+        );
+        for (const b of badges) {
+          if (b.closest?.('[data-ag-zh-ui="1"]')) continue;
+          if (isParentScope && (el.contains?.(b) || isInsideOtherMessage(b, rootEl))) continue;
+          const name =
+            b.getAttribute?.('data-file-name') ||
+            b.getAttribute?.('title') ||
+            readElementText(b);
+          if (name && name.length <= 120) {
+            pushName(name, 'file');
+          }
+        }
+      } catch {}
+    };
+
+    collectFromRoot(el, false);
+
+    // 用户消息的上传缩略图/附件标签有时渲染在 user-message-content 父级一层内
+    if (role === 'user') {
+      const parent = el.parentElement;
+      const isSafeTurnWrapper =
+        parent &&
+        parent !== document.body &&
+        parent !== document.documentElement &&
+        typeof parent.matches === 'function' &&
+        !parent.matches('[data-testid="conversation-view"]') &&
+        !parent.closest?.('[data-ag-zh-ui="1"]');
+      if (isSafeTurnWrapper) {
+        let userCount = 0;
+        let aiCount = 0;
+        try {
+          userCount = parent.querySelectorAll?.(USER_MSG_SELECTOR)?.length || 0;
+          aiCount = parent.querySelectorAll?.(AI_MSG_SELECTOR)?.length || 0;
+        } catch {}
+        if (userCount <= 1 && aiCount === 0) {
+          collectFromRoot(parent, true);
         }
       }
-    } catch {}
+    }
 
     return list;
   }
@@ -360,15 +487,13 @@ export function createDesktopNavigatorController({
     }
 
     const hashCounts = new Map();
-    const collected = [];
-    const users = [];
-    let userIdx = 0;
+    const domItems = [];
 
     for (let i = 0; i < entries.length; i += 1) {
       const { el, role } = entries[i];
       const text = readElementText(el);
       const urls = extractUrlsFromElement(el, text);
-      const attachments = extractAttachmentsFromElement(el);
+      const attachments = extractAttachmentsFromElement(el, role);
       if (!text && urls.length === 0 && attachments.length === 0) continue;
 
       const baseHash = `${role === 'user' ? 'u' : 'a'}:${shortHash(text || urls.join(',') || attachments.map((a) => a.name).join(','))}`;
@@ -376,7 +501,7 @@ export function createDesktopNavigatorController({
       hashCounts.set(baseHash, occ);
       const id = occ > 1 ? `${baseHash}:${occ}` : baseHash;
 
-      const item = {
+      domItems.push({
         id,
         role,
         text,
@@ -384,13 +509,29 @@ export function createDesktopNavigatorController({
         attachments,
         order: i,
         el,
-        userIndex: role === 'user' ? ++userIdx : 0,
-      };
-      collected.push(item);
-      if (role === 'user') users.push(item);
+        inDom: true,
+        beforeCompact: false,
+      });
     }
 
-    currentMessages = collected;
+    const merged =
+      typeof mergeCurrentConversationItems === 'function'
+        ? mergeCurrentConversationItems(domItems, currentHistoryState.items)
+        : domItems.map((it, idx) => ({ ...it, order: idx, userIndex: 0 }));
+
+    let userIdx = 0;
+    const users = [];
+    for (let i = 0; i < merged.length; i += 1) {
+      const it = merged[i];
+      if (it.role === 'user') {
+        it.userIndex = ++userIdx;
+        users.push(it);
+      } else {
+        it.userIndex = 0;
+      }
+    }
+
+    currentMessages = merged;
     userNodes = users;
     if (activeUserIndex >= userNodes.length) {
       activeUserIndex = Math.max(0, userNodes.length - 1);
@@ -439,6 +580,142 @@ export function createDesktopNavigatorController({
     }, 2000);
   }
 
+  function cancelPendingScrollSteps() {
+    scrollToken += 1;
+    if (scrollStepTimer) {
+      clearTimeout(scrollStepTimer);
+      scrollStepTimer = null;
+    }
+  }
+
+  function clearKeywordHighlights() {
+    if (keywordHighlightTimer) {
+      clearTimeout(keywordHighlightTimer);
+      keywordHighlightTimer = null;
+    }
+    try {
+      if (typeof CSS !== 'undefined' && CSS?.highlights && typeof CSS.highlights.delete === 'function') {
+        CSS.highlights.delete(KEYWORD_HL_NAME);
+      }
+    } catch {}
+  }
+
+  function tokenizeQuerySimple(query) {
+    const raw = String(query ?? '').trim();
+    if (!raw) return [];
+    const seen = new Set();
+    const out = [];
+    for (const part of raw.split(/\s+/)) {
+      const t = part.trim().toLowerCase();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      out.push(t);
+    }
+    return out;
+  }
+
+  function scrollRangeOrElementToCenter(range, fallbackEl) {
+    try {
+      if (range && typeof range.getBoundingClientRect === 'function') {
+        const rect = range.getBoundingClientRect();
+        if (rect && (rect.height > 0 || rect.width > 0)) {
+          const vh = Number(window.innerHeight) || 800;
+          const scroller = findChatScrollContainer(fallbackEl);
+          if (scroller && typeof scroller.getBoundingClientRect === 'function') {
+            const sr = scroller.getBoundingClientRect();
+            const targetCenter = sr.top + sr.height / 2;
+            const delta = rect.top + rect.height / 2 - targetCenter;
+            if (typeof scroller.scrollTo === 'function') {
+              scroller.scrollTo({ top: Math.max(0, (scroller.scrollTop || 0) + delta), behavior: 'smooth' });
+            } else {
+              scroller.scrollTop = Math.max(0, (scroller.scrollTop || 0) + delta);
+            }
+            return true;
+          }
+          if (typeof window.scrollTo === 'function' && Math.abs(rect.top - vh / 2) > 10) {
+            window.scrollTo({ top: Math.max(0, (window.scrollY || 0) + rect.top - vh / 2), behavior: 'smooth' });
+            return true;
+          }
+        }
+      }
+    } catch {}
+    try {
+      const target = range?.startContainer?.parentElement || fallbackEl;
+      target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      return true;
+    } catch {
+      try {
+        fallbackEl?.scrollIntoView?.();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  function highlightMatchedKeywordsInElement(el, query) {
+    clearKeywordHighlights();
+    const tokens = tokenizeQuerySimple(query);
+    if (!el || tokens.length === 0) return { count: 0, firstRange: null };
+
+    const ranges = [];
+    let firstRange = null;
+
+    try {
+      if (
+        typeof document.createTreeWalker === 'function' &&
+        typeof document.createRange === 'function' &&
+        typeof NodeFilter !== 'undefined'
+      ) {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          if (ranges.length >= MAX_HIGHLIGHT_RANGES) break;
+          if (node.parentElement?.closest?.('[data-ag-zh-ui="1"]')) continue;
+          const text = String(node.nodeValue ?? '');
+          if (!text) continue;
+          const lower = text.toLowerCase();
+          for (const tk of tokens) {
+            if (!tk) continue;
+            let pos = 0;
+            while (pos <= lower.length - tk.length && ranges.length < MAX_HIGHLIGHT_RANGES) {
+              const idx = lower.indexOf(tk, pos);
+              if (idx === -1) break;
+              const range = document.createRange();
+              range.setStart(node, idx);
+              range.setEnd(node, idx + tk.length);
+              ranges.push(range);
+              if (!firstRange) firstRange = range;
+              pos = idx + tk.length;
+            }
+          }
+        }
+      }
+    } catch {}
+
+    if (firstRange) {
+      scrollRangeOrElementToCenter(firstRange, el);
+    }
+
+    if (ranges.length > 0) {
+      try {
+        if (
+          typeof CSS !== 'undefined' &&
+          CSS?.highlights &&
+          typeof CSS.highlights.set === 'function' &&
+          typeof Highlight === 'function'
+        ) {
+          CSS.highlights.set(KEYWORD_HL_NAME, new Highlight(...ranges));
+          keywordHighlightTimer = setTimeout(() => {
+            clearKeywordHighlights();
+          }, KEYWORD_HL_DURATION_MS);
+        }
+      } catch {}
+    }
+
+    return { count: ranges.length, firstRange };
+  }
+
   function clearFlash() {
     if (flashTimer) {
       clearTimeout(flashTimer);
@@ -464,22 +741,163 @@ export function createDesktopNavigatorController({
     }, FLASH_DURATION_MS);
   }
 
-  function locateItem(item) {
-    if (!item || !item.el) return false;
-    if (item.el.isConnected === false) {
-      collectCurrentMessages();
-      const matched = currentMessages.find((m) => m.id === item.id);
-      if (!matched?.el) return false;
-      item = matched;
-    }
+  function findChatScrollContainer(anchorEl) {
+    const isScrollable = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const sh = Number(el.scrollHeight) || 0;
+      const ch = Number(el.clientHeight) || 0;
+      if (sh <= ch + 16) return false;
+      if (typeof window.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(el);
+          const oy = String(cs?.overflowY || cs?.overflow || '').toLowerCase();
+          return oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+        } catch {}
+      }
+      return true;
+    };
+
     try {
-      item.el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    } catch {
+      let cur = anchorEl?.parentElement || null;
+      while (cur) {
+        if (isScrollable(cur)) return cur;
+        cur = cur.parentElement;
+      }
+    } catch {}
+
+    try {
+      const candidates = [
+        document.querySelector?.('[data-testid="conversation-view"]'),
+        ...currentMessages.filter((m) => m.el && m.el.isConnected).slice(0, 3).map((m) => m.el),
+      ].filter(Boolean);
+      for (const node of candidates) {
+        let cur = node;
+        while (cur) {
+          if (isScrollable(cur)) return cur;
+          cur = cur.parentElement;
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  function locateElementWithHighlight(el, query) {
+    if (!el) return false;
+    const hl = query && String(query).trim() ? highlightMatchedKeywordsInElement(el, query) : { count: 0, firstRange: null };
+    if (!hl.firstRange) {
+      clearKeywordHighlights();
       try {
-        item.el.scrollIntoView?.();
-      } catch {}
+        el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      } catch {
+        try {
+          el.scrollIntoView?.();
+        } catch {}
+      }
     }
-    flashElement(item.el);
+    flashElement(el);
+    return true;
+  }
+
+  function findConnectedItemMatch(targetItem) {
+    if (!targetItem) return null;
+    if (targetItem.el && targetItem.el.isConnected !== false) {
+      return targetItem;
+    }
+    collectCurrentMessages();
+    const byId = currentMessages.find((m) => m.id === targetItem.id && m.el && m.el.isConnected !== false);
+    if (byId) return byId;
+    const targetNorm = String(targetItem.text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!targetNorm) return null;
+    const targetPrefix = targetNorm.slice(0, 64);
+    return (
+      currentMessages.find((m) => {
+        if (!m.el || m.el.isConnected === false) return false;
+        if (m.role !== targetItem.role) return false;
+        const mNorm = String(m.text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+        return mNorm === targetNorm || (mNorm.length >= 64 && targetNorm.length >= 64 && mNorm.slice(0, 64) === targetPrefix);
+      }) || null
+    );
+  }
+
+  function locateItem(item, query = '') {
+    const matched = findConnectedItemMatch(item);
+    if (!matched?.el) return false;
+    return locateElementWithHighlight(matched.el, query);
+  }
+
+  function waitScrollStep(ms) {
+    return new Promise((resolve) => {
+      if (scrollStepTimer) clearTimeout(scrollStepTimer);
+      scrollStepTimer = setTimeout(() => {
+        scrollStepTimer = null;
+        resolve();
+      }, ms);
+    });
+  }
+
+  async function locateItemWithScrollAndFallback(item, query = '') {
+    if (!item) return false;
+    cancelPendingScrollSteps();
+    const myToken = scrollToken;
+    const convAtStart = resolveConversationId();
+
+    // 1) 若已在 DOM 中，直接关闭浮层并滚动到关键词 + 彩色高亮
+    const direct = findConnectedItemMatch(item);
+    if (direct?.el) {
+      closeSearch();
+      locateElementWithHighlight(direct.el, query);
+      return true;
+    }
+
+    // 2) 未渲染的早期条目：尝试向上滚动聊天容器最多 6 步以触发懒加载
+    const scroller = findChatScrollContainer(null);
+    if (scroller && Number(scroller.scrollTop) > 0) {
+      for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
+        if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
+          return false;
+        }
+        const curTop = Number(scroller.scrollTop) || 0;
+        if (curTop <= 0) break;
+        const stepSize = Math.max((Number(scroller.clientHeight) || 600) * 0.85, 600);
+        const nextTop = Math.max(0, curTop - stepSize);
+        try {
+          if (typeof scroller.scrollTo === 'function') {
+            scroller.scrollTo({ top: nextTop, behavior: 'smooth' });
+          } else {
+            scroller.scrollTop = nextTop;
+          }
+        } catch {
+          scroller.scrollTop = nextTop;
+        }
+        await waitScrollStep(120);
+        if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
+          return false;
+        }
+        const found = findConnectedItemMatch(item);
+        if (found?.el) {
+          closeSearch();
+          locateElementWithHighlight(found.el, query);
+          return true;
+        }
+        if (nextTop === 0) break;
+      }
+    }
+
+    if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
+      return false;
+    }
+
+    // 3) 仍不在 DOM（已被折叠）：在浮层内就地展开完整原文（含高亮 + 复制 + 加批注）
+    if (!modalOpen) {
+      openSearch('current');
+    }
+    expandedItemId = item.id;
+    const visIdx = visibleResults.findIndex((r) => r.id === item.id);
+    if (visIdx >= 0) selectedIdx = visIdx;
+    renderModalResults();
+    const targetCard = resultsEl?.children?.[selectedIdx];
+    targetCard?.scrollIntoView?.({ block: 'nearest' });
+    showToast(getTextLabels().toastExpandedCollapsed, true);
     return true;
   }
 
@@ -511,21 +929,32 @@ export function createDesktopNavigatorController({
       }
       .nav-rail {
         position: fixed;
-        right: 6px;
+        right: 20px;
         top: 50%;
         transform: translateY(-50%);
-        width: 24px;
+        width: 36px;
         max-height: 62vh;
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 6px;
-        padding: 6px 0;
+        gap: 7px;
+        padding: 8px 5px;
         border-radius: 9999px;
+        border: 1px solid rgba(134, 142, 154, 0.34);
+        background: linear-gradient(165deg, rgba(255, 255, 255, 0.62) 0%, rgba(244, 247, 252, 0.36) 100%);
+        backdrop-filter: blur(14px) saturate(180%);
+        -webkit-backdrop-filter: blur(14px) saturate(180%);
+        box-shadow: 0 10px 28px -10px rgba(15, 23, 42, 0.20), 0 2px 8px rgba(15, 23, 42, 0.06), inset 0 1px 1.2px rgba(255, 255, 255, 0.92);
+        box-sizing: border-box;
         z-index: 2147483635;
         user-select: none;
         transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.32, 0.72, 0, 1);
         pointer-events: auto;
+      }
+      .nav-rail.is-dark {
+        border-color: rgba(186, 194, 206, 0.26);
+        background: linear-gradient(165deg, rgba(42, 47, 58, 0.62) 0%, rgba(24, 28, 36, 0.44) 100%);
+        box-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.56), inset 0 1px 1px rgba(255, 255, 255, 0.22);
       }
       .nav-rail.is-hidden {
         opacity: 0;
@@ -533,20 +962,18 @@ export function createDesktopNavigatorController({
         transform: translateY(-50%) translateX(8px);
       }
       .nav-search-btn {
-        width: 24px;
-        height: 24px;
+        width: 26px;
+        height: 26px;
         border-radius: 9999px;
-        border: 1px solid rgba(128, 136, 148, 0.34);
-        background: linear-gradient(160deg, rgba(255, 255, 255, 0.56) 0%, rgba(244, 247, 252, 0.30) 100%);
-        backdrop-filter: blur(12px) saturate(185%);
-        -webkit-backdrop-filter: blur(12px) saturate(185%);
-        color: rgba(30, 41, 59, 0.78);
+        border: 1px solid rgba(128, 136, 148, 0.30);
+        background: linear-gradient(160deg, rgba(255, 255, 255, 0.72) 0%, rgba(244, 247, 252, 0.44) 100%);
+        color: rgba(30, 41, 59, 0.84);
         display: inline-flex;
         align-items: center;
         justify-content: center;
         cursor: pointer;
         padding: 0;
-        box-shadow: 0 4px 14px -4px rgba(15, 23, 42, 0.16), inset 0 1px 1px rgba(255, 255, 255, 0.9);
+        box-shadow: 0 3px 10px -4px rgba(15, 23, 42, 0.16), inset 0 1px 1px rgba(255, 255, 255, 0.92);
         transition: transform 0.18s ease, border-color 0.18s ease, color 0.18s ease, background 0.18s ease;
         flex-shrink: 0;
       }
@@ -556,25 +983,35 @@ export function createDesktopNavigatorController({
         color: #0A7AFF;
       }
       .nav-rail.is-dark .nav-search-btn {
-        border-color: rgba(186, 194, 206, 0.30);
-        background: linear-gradient(160deg, rgba(46, 52, 64, 0.62) 0%, rgba(28, 32, 42, 0.42) 100%);
-        color: rgba(235, 240, 248, 0.84);
-        box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.55), inset 0 1px 1px rgba(255, 255, 255, 0.25);
+        border-color: rgba(186, 194, 206, 0.28);
+        background: linear-gradient(160deg, rgba(58, 65, 80, 0.64) 0%, rgba(32, 37, 48, 0.48) 100%);
+        color: rgba(235, 240, 248, 0.88);
+        box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.52), inset 0 1px 1px rgba(255, 255, 255, 0.24);
       }
       .nav-rail.is-dark .nav-search-btn:hover {
         border-color: rgba(100, 210, 255, 0.65);
         color: #64D2FF;
       }
+      .nav-rail-divider {
+        width: 16px;
+        height: 1px;
+        border-radius: 9999px;
+        background: rgba(100, 116, 139, 0.24);
+        flex-shrink: 0;
+      }
+      .nav-rail.is-dark .nav-rail-divider {
+        background: rgba(203, 213, 225, 0.20);
+      }
       .nav-ticks {
-        width: 22px;
-        max-height: calc(62vh - 42px);
+        width: 26px;
+        max-height: calc(62vh - 54px);
         overflow-y: auto;
         overflow-x: visible;
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 6px;
-        padding: 4px 0;
+        padding: 3px 0;
         scrollbar-width: none;
       }
       .nav-ticks::-webkit-scrollbar {
@@ -582,42 +1019,49 @@ export function createDesktopNavigatorController({
       }
       .nav-tick {
         position: relative;
-        width: 18px;
+        width: 24px;
         height: 10px;
         border: none;
         background: transparent;
         padding: 0;
         display: flex;
         align-items: center;
-        justify-content: flex-end;
+        justify-content: center;
         cursor: pointer;
         flex-shrink: 0;
       }
       .nav-tick-bar {
         display: block;
-        width: 7px;
+        width: 10px;
         height: 3.5px;
         border-radius: 9999px;
-        background: rgba(100, 116, 139, 0.42);
-        transition: width 0.2s cubic-bezier(0.32, 0.72, 0, 1), height 0.2s ease, background 0.18s ease, box-shadow 0.2s ease;
+        background: rgba(100, 116, 139, 0.46);
+        transition: width 0.2s cubic-bezier(0.32, 0.72, 0, 1), height 0.2s ease, background 0.18s ease, opacity 0.18s ease, box-shadow 0.2s ease;
       }
       .nav-rail.is-dark .nav-tick-bar {
-        background: rgba(203, 213, 225, 0.34);
+        background: rgba(203, 213, 225, 0.36);
+      }
+      .nav-tick.is-archived .nav-tick-bar {
+        opacity: 0.45;
       }
       .nav-tick:hover .nav-tick-bar {
-        width: 12px;
-        background: rgba(10, 122, 255, 0.78);
+        width: 15px;
+        opacity: 1;
+        background: rgba(10, 122, 255, 0.80);
       }
       .nav-rail.is-dark .nav-tick:hover .nav-tick-bar {
-        background: rgba(100, 210, 255, 0.85);
+        opacity: 1;
+        background: rgba(100, 210, 255, 0.88);
       }
       .nav-tick.is-active .nav-tick-bar {
-        width: 15px;
+        width: 18px;
         height: 5px;
+        opacity: 1;
         background: #0A7AFF;
         box-shadow: 0 0 0 3px rgba(10, 122, 255, 0.18);
       }
       .nav-rail.is-dark .nav-tick.is-active .nav-tick-bar {
+        opacity: 1;
         background: #64D2FF;
         box-shadow: 0 0 0 3px rgba(100, 210, 255, 0.22);
       }
@@ -631,7 +1075,7 @@ export function createDesktopNavigatorController({
       }
       .nav-preview {
         position: fixed;
-        right: 36px;
+        right: 64px;
         top: 50%;
         width: 248px;
         padding: 10px 12px;
@@ -705,7 +1149,7 @@ export function createDesktopNavigatorController({
       }
       .nav-toast {
         position: fixed;
-        right: 38px;
+        right: 66px;
         bottom: 58px;
         padding: 6px 12px;
         border-radius: 9999px;
@@ -868,13 +1312,98 @@ export function createDesktopNavigatorController({
         background: rgba(255, 255, 255, 0.16);
         color: #64D2FF;
       }
+      .nav-meta-wrap {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        max-width: 320px;
+      }
       .nav-history-meta {
         font-size: 11.5px;
-        opacity: 0.64;
+        opacity: 0.68;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        max-width: 260px;
+      }
+      .nav-compact-badge {
+        display: none;
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1.5px 6px;
+        border-radius: 9999px;
+        background: rgba(245, 158, 11, 0.14);
+        color: #B45309;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .nav-compact-badge.is-visible {
+        display: inline-flex;
+      }
+      .nav-modal-wrap.is-dark .nav-compact-badge {
+        background: rgba(251, 191, 36, 0.18);
+        color: #FCD34D;
+      }
+      .nav-match-badge {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: 9999px;
+        background: rgba(245, 158, 11, 0.16);
+        color: #B45309;
+      }
+      .nav-modal-wrap.is-dark .nav-match-badge {
+        background: rgba(250, 204, 21, 0.20);
+        color: #FDE047;
+      }
+      .nav-early-badge {
+        font-size: 10px;
+        font-weight: 500;
+        padding: 1px 6px;
+        border-radius: 9999px;
+        background: rgba(100, 116, 139, 0.14);
+        color: rgba(71, 85, 105, 0.92);
+      }
+      .nav-modal-wrap.is-dark .nav-early-badge {
+        background: rgba(148, 163, 184, 0.18);
+        color: rgba(226, 232, 240, 0.86);
+      }
+      .nav-expanded-view {
+        margin-top: 8px;
+        padding: 9px 11px;
+        border-radius: 10px;
+        border: 1px solid rgba(245, 158, 11, 0.28);
+        background: rgba(255, 251, 235, 0.68);
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .nav-modal-wrap.is-dark .nav-expanded-view {
+        border-color: rgba(250, 204, 21, 0.26);
+        background: rgba(30, 35, 45, 0.72);
+      }
+      .nav-expanded-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .nav-expanded-label {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: #B45309;
+      }
+      .nav-modal-wrap.is-dark .nav-expanded-label {
+        color: #FCD34D;
+      }
+      .nav-expanded-body {
+        font-size: 12.5px;
+        line-height: 1.56;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 220px;
+        overflow-y: auto;
       }
       .nav-filters-bar {
         display: flex;
@@ -1112,14 +1641,82 @@ export function createDesktopNavigatorController({
       .nav-modal-wrap.is-dark .nav-inline-submit {
         background: #0A84FF;
       }
+      .nav-load-more {
+        align-self: center;
+        margin: 4px 0 6px;
+        padding: 6px 16px;
+        border-radius: 9999px;
+        border: 1px solid rgba(10, 122, 255, 0.28);
+        background: rgba(10, 122, 255, 0.08);
+        color: #0A7AFF;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+      }
+      .nav-load-more:hover {
+        background: rgba(10, 122, 255, 0.14);
+        border-color: rgba(10, 122, 255, 0.48);
+      }
+      .nav-modal-wrap.is-dark .nav-load-more {
+        border-color: rgba(100, 210, 255, 0.34);
+        background: rgba(100, 210, 255, 0.12);
+        color: #64D2FF;
+      }
+      .nav-modal-wrap.is-dark .nav-load-more:hover {
+        background: rgba(100, 210, 255, 0.20);
+        border-color: rgba(100, 210, 255, 0.56);
+      }
       .nav-foot {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 10px;
         padding: 7px 14px;
         border-top: 1px solid rgba(120, 128, 140, 0.14);
         font-size: 11px;
-        opacity: 0.62;
+        opacity: 0.78;
+      }
+      .nav-foot-hint {
+        opacity: 0.80;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .nav-shortcut-btn {
+        border: 1px solid rgba(120, 128, 140, 0.28);
+        background: rgba(255, 255, 255, 0.50);
+        color: inherit;
+        border-radius: 9999px;
+        padding: 2px 9px;
+        font-size: 10.5px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: all 0.15s ease;
+      }
+      .nav-shortcut-btn:hover {
+        border-color: #0A7AFF;
+        color: #0A7AFF;
+      }
+      .nav-modal-wrap.is-dark .nav-shortcut-btn {
+        background: rgba(255, 255, 255, 0.08);
+        border-color: rgba(203, 213, 225, 0.22);
+      }
+      .nav-modal-wrap.is-dark .nav-shortcut-btn:hover {
+        border-color: #64D2FF;
+        color: #64D2FF;
+      }
+      .nav-shortcut-btn.is-recording {
+        border-color: #0A7AFF;
+        background: rgba(10, 122, 255, 0.12);
+        color: #0A7AFF;
+      }
+      .nav-modal-wrap.is-dark .nav-shortcut-btn.is-recording {
+        border-color: #64D2FF;
+        background: rgba(100, 210, 255, 0.18);
+        color: #64D2FF;
       }
       .nav-modal-toast {
         position: absolute;
@@ -1183,6 +1780,15 @@ export function createDesktopNavigatorController({
         border-radius: 10px !important;
         animation: agNavBluePulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) 1 !important;
       }
+      ::highlight(${KEYWORD_HL_NAME}) {
+        background-color: rgba(255, 200, 40, 0.58);
+        color: inherit;
+        border-radius: 3px;
+      }
+      html[${DARK_ROOT_ATTR}="1"] ::highlight(${KEYWORD_HL_NAME}) {
+        background-color: rgba(250, 204, 21, 0.45);
+        color: inherit;
+      }
     `;
     document.head.appendChild(style);
     styleEl = style;
@@ -1221,11 +1827,14 @@ export function createDesktopNavigatorController({
     railSearchBtn.setAttribute('aria-label', getTextLabels().searchTip);
     railSearchBtn.setAttribute('title', getTextLabels().searchTip);
     railSearchBtn.innerHTML =
-      '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.2" y2="16.2"></line></svg>';
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.2" y2="16.2"></line></svg>';
     railSearchBtn.addEventListener('click', (e) => {
       e.stopPropagation?.();
       openSearch('current');
     });
+
+    const railDivider = document.createElement('div');
+    railDivider.className = 'nav-rail-divider';
 
     railTicksEl = document.createElement('div');
     railTicksEl.className = 'nav-ticks';
@@ -1237,6 +1846,7 @@ export function createDesktopNavigatorController({
     toastEl.className = 'nav-toast';
 
     railRoot.appendChild(railSearchBtn);
+    railRoot.appendChild(railDivider);
     railRoot.appendChild(railTicksEl);
     railShadow.appendChild(railRoot);
     railShadow.appendChild(previewEl);
@@ -1288,6 +1898,7 @@ export function createDesktopNavigatorController({
     modalInput.addEventListener('input', () => {
       searchQuery = String(modalInput.value || '');
       selectedIdx = 0;
+      renderedLimit = PAGE_SIZE;
       annotatingItemId = null;
       renderModalResults();
     });
@@ -1322,11 +1933,20 @@ export function createDesktopNavigatorController({
     tabsGroup.appendChild(tabCurrentBtn);
     tabsGroup.appendChild(tabHistoryBtn);
 
+    const metaWrap = document.createElement('div');
+    metaWrap.className = 'nav-meta-wrap';
+
     historyMetaEl = document.createElement('span');
     historyMetaEl.className = 'nav-history-meta';
 
+    compactBadgeEl = document.createElement('span');
+    compactBadgeEl.className = 'nav-compact-badge';
+
+    metaWrap.appendChild(historyMetaEl);
+    metaWrap.appendChild(compactBadgeEl);
+
     tabsBar.appendChild(tabsGroup);
-    tabsBar.appendChild(historyMetaEl);
+    tabsBar.appendChild(metaWrap);
 
     filterWrap = document.createElement('div');
     filterWrap.className = 'nav-filters-bar';
@@ -1338,7 +1958,18 @@ export function createDesktopNavigatorController({
     foot.className = 'nav-foot';
     const footHint = document.createElement('span');
     footHint.className = 'nav-foot-hint';
+
+    shortcutBtn = document.createElement('button');
+    shortcutBtn.type = 'button';
+    shortcutBtn.className = 'nav-shortcut-btn';
+    shortcutBtn.addEventListener('click', (e) => {
+      e.stopPropagation?.();
+      recordingShortcut = !recordingShortcut;
+      updateShortcutButtonText();
+    });
+
     foot.appendChild(footHint);
+    foot.appendChild(shortcutBtn);
 
     modalToastEl = document.createElement('div');
     modalToastEl.className = 'nav-modal-toast';
@@ -1360,12 +1991,23 @@ export function createDesktopNavigatorController({
     renderFilters();
   }
 
-  function updateLocalizedStaticTexts() {
+  function updateShortcutButtonText() {
     const t = getTextLabels();
+    if (shortcutBtn) {
+      shortcutBtn.classList?.toggle?.('is-recording', recordingShortcut);
+      shortcutBtn.textContent = recordingShortcut
+        ? t.shortcutRecording
+        : t.shortcutBadge(formatShortcutLabelSafe(currentShortcut));
+    }
     if (railSearchBtn) {
       railSearchBtn.setAttribute('aria-label', t.searchTip);
       railSearchBtn.setAttribute('title', t.searchTip);
     }
+  }
+
+  function updateLocalizedStaticTexts() {
+    const t = getTextLabels();
+    updateShortcutButtonText();
     if (modalInput) {
       modalInput.setAttribute('placeholder', t.searchPlaceholder);
     }
@@ -1384,18 +2026,48 @@ export function createDesktopNavigatorController({
 
   function updateHistoryMeta() {
     if (!historyMetaEl) return;
-    if (activeTab !== 'history') {
-      historyMetaEl.textContent = '';
+    const t = getTextLabels();
+    const hasQuery = Boolean(String(searchQuery || '').trim());
+    const totalMatches = hasQuery
+      ? visibleResults.reduce((acc, it) => acc + (Number(it?.matchCount) || 0), 0)
+      : 0;
+
+    if (activeTab === 'current') {
+      const hasCompact =
+        currentHistoryState.compactedCount > 0 || currentMessages.some((m) => m.beforeCompact);
+      if (compactBadgeEl) {
+        compactBadgeEl.textContent = t.compactBadge;
+        compactBadgeEl.classList?.toggle?.('is-visible', hasCompact);
+      }
+      if (hasQuery) {
+        historyMetaEl.textContent =
+          lang === 'en'
+            ? `${visibleResults.length} results · ${totalMatches} matches`
+            : `共 ${visibleResults.length} 条 · ${totalMatches} 处匹配`;
+      } else {
+        historyMetaEl.textContent =
+          lang === 'en' ? `${currentMessages.length} msgs` : `共 ${currentMessages.length} 条`;
+      }
       return;
+    }
+
+    if (compactBadgeEl) {
+      compactBadgeEl.classList?.remove?.('is-visible');
     }
     const count = historyState.items.length || historyState.totalCount || 0;
     const label = historyState.projectLabel || '';
-    if (label) {
+    if (hasQuery && count > 0) {
+      const prefix = label ? `${label} · ` : '';
+      historyMetaEl.textContent =
+        lang === 'en'
+          ? `${prefix}${visibleResults.length} results · ${totalMatches} matches`
+          : `${prefix}共 ${visibleResults.length} 条 · ${totalMatches} 处匹配`;
+    } else if (label) {
       historyMetaEl.textContent = lang === 'en' ? `${label} · ${count} items` : `${label} · ${count} 条`;
     } else if (count > 0) {
       historyMetaEl.textContent = lang === 'en' ? `${count} items` : `${count} 条历史`;
     } else {
-      historyMetaEl.textContent = getTextLabels().historyWaiting;
+      historyMetaEl.textContent = t.historyWaiting;
     }
   }
 
@@ -1408,12 +2080,24 @@ export function createDesktopNavigatorController({
     railRoot?.classList?.toggle?.('is-dark', isDark);
     previewEl?.classList?.toggle?.('is-dark', isDark);
     modalRoot?.classList?.toggle?.('is-dark', isDark);
+    try {
+      document.documentElement?.setAttribute?.(DARK_ROOT_ATTR, isDark ? '1' : '0');
+    } catch {}
   }
 
   function clearHistoryIfConversationChanged(nextConvId = resolveConversationId()) {
     if (nextConvId === lastConvId) return false;
     lastConvId = nextConvId;
     activeUserIndex = 0;
+    renderedLimit = PAGE_SIZE;
+    expandedItemId = null;
+    annotatingItemId = null;
+    annotatingDraft = '';
+    currentMessages = [];
+    userNodes = [];
+    visibleResults = [];
+    cancelPendingScrollSteps();
+    clearKeywordHighlights();
     hidePreview();
     historyState = {
       revision: '',
@@ -1422,8 +2106,19 @@ export function createDesktopNavigatorController({
       items: [],
       status: 'empty',
     };
+    currentHistoryState = {
+      revision: '',
+      itemCount: 0,
+      compactedCount: 0,
+      items: [],
+      status: 'empty',
+    };
+    if (mounted) {
+      collectCurrentMessages();
+      renderRail();
+    }
     updateHistoryMeta();
-    if (modalOpen && activeTab === 'history') {
+    if (modalOpen) {
       renderModalResults();
     }
     return true;
@@ -1472,9 +2167,15 @@ export function createDesktopNavigatorController({
     textDiv.textContent = item.text || (item.urls?.[0] ?? '');
     previewEl.appendChild(textDiv);
 
-    if ((item.urls?.length || 0) > 0 || (item.attachments?.length || 0) > 0) {
+    if ((item.urls?.length || 0) > 0 || (item.attachments?.length || 0) > 0 || item.inDom === false || item.beforeCompact) {
       const meta = document.createElement('div');
       meta.className = 'nav-preview-meta';
+      if (item.inDom === false || item.beforeCompact) {
+        const b = document.createElement('span');
+        b.className = 'nav-mini-badge';
+        b.textContent = item.beforeCompact ? t.preCompactBadge : t.earlyBadge;
+        meta.appendChild(b);
+      }
       if (item.urls?.length > 0) {
         const b = document.createElement('span');
         b.className = 'nav-mini-badge';
@@ -1525,6 +2226,7 @@ export function createDesktopNavigatorController({
       tick.className = 'nav-tick';
       if (i === activeUserIndex) tick.classList?.add?.('is-active');
       if (stars.has(item.id)) tick.classList?.add?.('is-starred');
+      if (item.inDom === false || item.beforeCompact) tick.classList?.add?.('is-archived');
       tick.setAttribute('aria-label', `#${item.userIndex}`);
 
       const bar = document.createElement('span');
@@ -1568,7 +2270,11 @@ export function createDesktopNavigatorController({
         }
         activeUserIndex = i;
         updateActiveTickVisual();
-        locateItem(item);
+        if (item.inDom === false || !item.el) {
+          locateItemWithScrollAndFallback(item, '');
+        } else {
+          locateItem(item, '');
+        }
       });
 
       tick.addEventListener('contextmenu', (e) => {
@@ -1607,6 +2313,7 @@ export function createDesktopNavigatorController({
       btn.addEventListener('click', () => {
         activeFilter = def.key;
         selectedIdx = 0;
+        renderedLimit = PAGE_SIZE;
         annotatingItemId = null;
         renderFilters();
         renderModalResults();
@@ -1622,6 +2329,7 @@ export function createDesktopNavigatorController({
       starOnlyBtn.addEventListener('click', () => {
         onlyStarred = !onlyStarred;
         selectedIdx = 0;
+        renderedLimit = PAGE_SIZE;
         annotatingItemId = null;
         renderFilters();
         renderModalResults();
@@ -1635,6 +2343,7 @@ export function createDesktopNavigatorController({
   function switchTab(nextTab) {
     activeTab = nextTab === 'history' ? 'history' : 'current';
     selectedIdx = 0;
+    renderedLimit = PAGE_SIZE;
     annotatingItemId = null;
     if (activeTab === 'history') onlyStarred = false;
     tabCurrentBtn?.classList?.toggle?.('is-active', activeTab === 'current');
@@ -1706,11 +2415,12 @@ export function createDesktopNavigatorController({
           })
         : sourceItems;
 
-    const maxRender = Math.min(visibleResults.length, MAX_RENDER_RESULTS);
+    const maxRender = Math.min(visibleResults.length, renderedLimit);
     if (selectedIdx >= maxRender) {
       selectedIdx = Math.max(0, maxRender - 1);
     }
 
+    updateHistoryMeta();
     resultsEl.textContent = '';
 
     if (visibleResults.length === 0) {
@@ -1720,6 +2430,8 @@ export function createDesktopNavigatorController({
       resultsEl.appendChild(empty);
       return;
     }
+
+    const hasQuery = Boolean(String(searchQuery || '').trim());
 
     for (let i = 0; i < maxRender; i += 1) {
       const item = visibleResults[i];
@@ -1748,6 +2460,20 @@ export function createDesktopNavigatorController({
         starBadge.style.color = '#F59E0B';
         starBadge.textContent = '★';
         meta.appendChild(starBadge);
+      }
+
+      if (activeTab === 'current' && (item.inDom === false || item.beforeCompact)) {
+        const earlyBadge = document.createElement('span');
+        earlyBadge.className = 'nav-early-badge';
+        earlyBadge.textContent = item.beforeCompact ? t.preCompactBadge : t.earlyBadge;
+        meta.appendChild(earlyBadge);
+      }
+
+      if (hasQuery && Number(item.matchCount) > 0) {
+        const matchBadge = document.createElement('span');
+        matchBadge.className = 'nav-match-badge';
+        matchBadge.textContent = t.matchCountBadge(Number(item.matchCount));
+        meta.appendChild(matchBadge);
       }
 
       if (activeTab === 'history') {
@@ -1811,11 +2537,72 @@ export function createDesktopNavigatorController({
         typeof formatNavigatorSnippet === 'function'
           ? formatNavigatorSnippet(item.text || '', searchQuery, 140)
           : String(item.text || '').slice(0, 140);
-      if (snippetText) {
+      if (snippetText && expandedItemId !== item.id) {
         const snippetDiv = document.createElement('div');
         snippetDiv.className = 'nav-snippet';
         appendHighlightedText(snippetDiv, snippetText, searchQuery);
         card.appendChild(snippetDiv);
+      }
+
+      if (activeTab === 'current' && expandedItemId === item.id) {
+        const expBox = document.createElement('div');
+        expBox.className = 'nav-expanded-view';
+
+        const expHead = document.createElement('div');
+        expHead.className = 'nav-expanded-head';
+
+        const expLabel = document.createElement('span');
+        expLabel.className = 'nav-expanded-label';
+        expLabel.textContent = item.beforeCompact ? t.collapsedPreCompactLabel : t.collapsedEarlyLabel;
+
+        const expBtns = document.createElement('div');
+        expBtns.className = 'nav-item-actions';
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'nav-act-btn';
+        copyBtn.textContent = t.actionCopy;
+        copyBtn.addEventListener('click', async (e) => {
+          e.stopPropagation?.();
+          const copied = await copyText(item.text || (item.urls?.[0] ?? ''));
+          showToast(copied ? t.toastCopiedText : t.toastCopyFailed, true);
+        });
+
+        const expAnnotBtn = document.createElement('button');
+        expAnnotBtn.type = 'button';
+        expAnnotBtn.className = 'nav-act-btn';
+        expAnnotBtn.textContent = t.actionAnnotate;
+        expAnnotBtn.addEventListener('click', (e) => {
+          e.stopPropagation?.();
+          selectedIdx = i;
+          annotatingItemId = item.id;
+          annotatingDraft = '';
+          renderModalResults();
+        });
+
+        const collapseBtn = document.createElement('button');
+        collapseBtn.type = 'button';
+        collapseBtn.className = 'nav-act-btn';
+        collapseBtn.textContent = t.actionCollapse;
+        collapseBtn.addEventListener('click', (e) => {
+          e.stopPropagation?.();
+          expandedItemId = null;
+          renderModalResults();
+        });
+
+        expBtns.appendChild(copyBtn);
+        expBtns.appendChild(expAnnotBtn);
+        expBtns.appendChild(collapseBtn);
+        expHead.appendChild(expLabel);
+        expHead.appendChild(expBtns);
+
+        const expBody = document.createElement('div');
+        expBody.className = 'nav-expanded-body';
+        appendHighlightedText(expBody, item.text || (item.urls?.[0] ?? ''), searchQuery);
+
+        expBox.appendChild(expHead);
+        expBox.appendChild(expBody);
+        card.appendChild(expBox);
       }
 
       const urlList = Array.isArray(item.urls) ? item.urls.slice(0, 3) : [];
@@ -1897,14 +2684,31 @@ export function createDesktopNavigatorController({
 
       resultsEl.appendChild(card);
     }
+
+    if (visibleResults.length > maxRender) {
+      const remaining = visibleResults.length - maxRender;
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'nav-load-more';
+      moreBtn.textContent = t.loadMore(remaining);
+      moreBtn.addEventListener('click', (e) => {
+        e.stopPropagation?.();
+        renderedLimit += PAGE_SIZE;
+        renderModalResults();
+      });
+      resultsEl.appendChild(moreBtn);
+    }
   }
 
   function updateSelectedCardVisual() {
     if (!resultsEl || !resultsEl.children) return;
     const children = resultsEl.children;
+    let cardIdx = 0;
     for (let i = 0; i < children.length; i += 1) {
       const child = children[i];
-      const active = i === selectedIdx;
+      if (!child.classList?.contains?.('nav-item')) continue;
+      const active = cardIdx === selectedIdx;
+      cardIdx += 1;
       child.classList?.toggle?.('is-selected', active);
       if (active) {
         child.scrollIntoView?.({ block: 'nearest' });
@@ -1915,8 +2719,7 @@ export function createDesktopNavigatorController({
   async function executePrimaryAction(item) {
     if (!item) return;
     if (activeTab === 'current') {
-      closeSearch();
-      locateItem(item);
+      await locateItemWithScrollAndFallback(item, searchQuery);
     } else {
       const copyPayload = item.text || (item.urls?.[0] ?? '');
       const copied = await copyText(copyPayload);
@@ -1927,8 +2730,9 @@ export function createDesktopNavigatorController({
 
   function onModalInputKeyDown(e) {
     if (!modalOpen) return;
+    if (recordingShortcut) return;
     if (e.isComposing || e.keyCode === 229) return;
-    const maxRender = Math.min(visibleResults.length, MAX_RENDER_RESULTS);
+    const maxRender = Math.min(visibleResults.length, renderedLimit);
     if (e.key === 'ArrowDown') {
       e.preventDefault?.();
       if (maxRender > 0) {
@@ -1959,6 +2763,7 @@ export function createDesktopNavigatorController({
         annotatingDraft = '';
         renderModalResults();
       } else {
+        clearKeywordHighlights();
         closeSearch();
       }
     }
@@ -1967,23 +2772,76 @@ export function createDesktopNavigatorController({
   function onGlobalKeyDown(e) {
     if (!enabled || !mounted) return;
     if (e.isComposing || e.keyCode === 229) return;
-    const key = String(e.key || '').toLowerCase();
-    if ((e.metaKey || e.ctrlKey) && e.shiftKey && key === 'k') {
+
+    // 快捷键录制模式优先拦截按键
+    if (modalOpen && recordingShortcut) {
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      if (e.key === 'Escape') {
+        recordingShortcut = false;
+        updateShortcutButtonText();
+        return;
+      }
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        currentShortcut = shortcutStore.reset();
+        recordingShortcut = false;
+        updateShortcutButtonText();
+        showToast(getTextLabels().toastShortcutReset(formatShortcutLabelSafe(currentShortcut)), true);
+        return;
+      }
+      const keyLower = String(e.key || '').toLowerCase();
+      const isModifierOnly =
+        keyLower === 'meta' ||
+        keyLower === 'control' ||
+        keyLower === 'ctrl' ||
+        keyLower === 'alt' ||
+        keyLower === 'option' ||
+        keyLower === 'shift' ||
+        keyLower === 'capslock';
+      if (isModifierOnly) return;
+
+      const normalized =
+        typeof normalizeShortcutEvent === 'function' ? normalizeShortcutEvent(e) : null;
+      if (!normalized) {
+        showToast(getTextLabels().toastShortcutNeedMod, true);
+        return;
+      }
+      const saved = shortcutStore.set(normalized);
+      if (saved) {
+        currentShortcut = saved;
+        recordingShortcut = false;
+        updateShortcutButtonText();
+        showToast(getTextLabels().toastShortcutSaved(formatShortcutLabelSafe(currentShortcut)), true);
+      }
+      return;
+    }
+
+    currentShortcut = shortcutStore.get();
+    const matchedShortcut =
+      typeof matchesShortcutEvent === 'function'
+        ? matchesShortcutEvent(e, currentShortcut)
+        : (e.metaKey || e.ctrlKey) && e.shiftKey && String(e.key || '').toLowerCase() === 'k';
+    if (matchedShortcut) {
       e.preventDefault?.();
       e.stopPropagation?.();
       if (modalOpen) closeSearch();
       else openSearch('current');
       return;
     }
-    if (modalOpen && e.key === 'Escape') {
-      e.preventDefault?.();
-      if (annotatingItemId) {
-        annotatingItemId = null;
-        annotatingDraft = '';
-        renderModalResults();
-        modalInput?.focus?.();
+    if (e.key === 'Escape') {
+      if (modalOpen) {
+        e.preventDefault?.();
+        if (annotatingItemId) {
+          annotatingItemId = null;
+          annotatingDraft = '';
+          renderModalResults();
+          modalInput?.focus?.();
+        } else {
+          clearKeywordHighlights();
+          closeSearch();
+        }
       } else {
-        closeSearch();
+        clearKeywordHighlights();
       }
     }
   }
@@ -2031,6 +2889,8 @@ export function createDesktopNavigatorController({
     if (!mounted) start();
     if (!modalRoot) return;
     clearHistoryIfConversationChanged();
+    currentShortcut = shortcutStore.get();
+    recordingShortcut = false;
     collectCurrentMessages();
     syncTheme();
     updateLocalizedStaticTexts();
@@ -2038,7 +2898,9 @@ export function createDesktopNavigatorController({
     activeTab = tab === 'history' ? 'history' : 'current';
     annotatingItemId = null;
     annotatingDraft = '';
+    expandedItemId = null;
     selectedIdx = 0;
+    renderedLimit = PAGE_SIZE;
     tabCurrentBtn?.classList?.toggle?.('is-active', activeTab === 'current');
     tabHistoryBtn?.classList?.toggle?.('is-active', activeTab === 'history');
     updateHistoryMeta();
@@ -2055,11 +2917,80 @@ export function createDesktopNavigatorController({
     modalOpen = false;
     annotatingItemId = null;
     annotatingDraft = '';
+    expandedItemId = null;
+    recordingShortcut = false;
+    updateShortcutButtonText();
     modalRoot?.classList?.remove?.('is-open');
+  }
+
+  function normalizeArchiveItem(it, i, fallbackPrefix) {
+    const text = String(it.text ?? '');
+    const urls = Array.isArray(it.urls)
+      ? it.urls.filter((u) => typeof u === 'string' && u)
+      : typeof extractUrlsFromText === 'function'
+        ? extractUrlsFromText(text, 10)
+        : [];
+    const attachments = Array.isArray(it.attachments) ? it.attachments : [];
+    const rawIdx = Number(it.idx);
+    return {
+      id: String(it.id || `${fallbackPrefix}-${i}`),
+      idx: Number.isFinite(rawIdx) ? rawIdx : i,
+      role: it.role === 'user' ? 'user' : 'assistant',
+      text,
+      urls,
+      attachments,
+      timestampMs: Number.isFinite(Number(it.timestampMs)) ? Number(it.timestampMs) : null,
+      beforeCompact: Boolean(it.beforeCompact),
+    };
   }
 
   function updateProjectHistory(payload) {
     if (!payload || typeof payload !== 'object') return false;
+
+    // 同步当前会话的 SQLite 完整历史（含压缩前未渲染消息）
+    if (payload.current && typeof payload.current === 'object') {
+      const cur = payload.current;
+      if (cur.unchanged === true) {
+        if (typeof cur.revision === 'string') currentHistoryState.revision = cur.revision;
+        if (cur.itemCount !== undefined && cur.itemCount !== null && Number.isFinite(Number(cur.itemCount))) {
+          currentHistoryState.itemCount = Number(cur.itemCount);
+        }
+        if (cur.compactedCount !== undefined && cur.compactedCount !== null && Number.isFinite(Number(cur.compactedCount))) {
+          currentHistoryState.compactedCount = Number(cur.compactedCount);
+        }
+        if (typeof cur.status === 'string') currentHistoryState.status = cur.status;
+      } else {
+        const rawCurItems = Array.isArray(cur.items) ? cur.items : [];
+        const normalizedCur = [];
+        for (let i = 0; i < rawCurItems.length; i += 1) {
+          const it = rawCurItems[i];
+          if (!it || typeof it !== 'object') continue;
+          normalizedCur.push(normalizeArchiveItem(it, i, 'cur'));
+        }
+        normalizedCur.sort((a, b) => a.idx - b.idx);
+        currentHistoryState = {
+          revision: typeof cur.revision === 'string' ? cur.revision : currentHistoryState.revision,
+          itemCount:
+            cur.itemCount !== undefined && cur.itemCount !== null && Number.isFinite(Number(cur.itemCount))
+              ? Number(cur.itemCount)
+              : normalizedCur.length,
+          compactedCount:
+            cur.compactedCount !== undefined && cur.compactedCount !== null && Number.isFinite(Number(cur.compactedCount))
+              ? Number(cur.compactedCount)
+              : normalizedCur.filter((m) => m.beforeCompact).length,
+          items: normalizedCur,
+          status: typeof cur.status === 'string' ? cur.status : normalizedCur.length > 0 ? 'ok' : 'empty',
+        };
+      }
+      if (mounted) {
+        collectCurrentMessages();
+        renderRail();
+        if (modalOpen && activeTab === 'current') {
+          renderModalResults();
+        }
+      }
+    }
+
     if (payload.unchanged === true) {
       if (typeof payload.revision === 'string') historyState.revision = payload.revision;
       if (typeof payload.projectLabel === 'string') historyState.projectLabel = payload.projectLabel;
@@ -2117,6 +3048,10 @@ export function createDesktopNavigatorController({
 
   function getHistoryRevision() {
     return historyState.revision || '';
+  }
+
+  function getCurrentHistoryRevision() {
+    return currentHistoryState.revision || '';
   }
 
   function onDomMutations(mutations) {
@@ -2192,6 +3127,8 @@ export function createDesktopNavigatorController({
       clearTimeout(longPressTimer);
       longPressTimer = null;
     }
+    cancelPendingScrollSteps();
+    clearKeywordHighlights();
     clearFlash();
 
     try {
@@ -2201,6 +3138,7 @@ export function createDesktopNavigatorController({
     } catch {}
 
     try {
+      document.documentElement?.removeAttribute?.(DARK_ROOT_ATTR);
       railHost?.remove?.();
       modalHost?.remove?.();
       styleEl?.remove?.();
@@ -2208,6 +3146,8 @@ export function createDesktopNavigatorController({
 
     mounted = false;
     modalOpen = false;
+    recordingShortcut = false;
+    expandedItemId = null;
     railHost = null;
     railShadow = null;
     railRoot = null;
@@ -2223,9 +3163,11 @@ export function createDesktopNavigatorController({
     tabCurrentBtn = null;
     tabHistoryBtn = null;
     historyMetaEl = null;
+    compactBadgeEl = null;
     filterWrap = null;
     starOnlyBtn = null;
     resultsEl = null;
+    shortcutBtn = null;
     modalToastEl = null;
     styleEl = null;
     railTickElements = [];
@@ -2245,6 +3187,7 @@ export function createDesktopNavigatorController({
     closeSearch,
     updateProjectHistory,
     getHistoryRevision,
+    getCurrentHistoryRevision,
     cleanup,
   };
 }

@@ -2105,6 +2105,7 @@
           ...base,
           navigatorEnabled,
           historyRevision: desktopNavigator?.getHistoryRevision?.() || '',
+          currentHistoryRevision: desktopNavigator?.getCurrentHistoryRevision?.() || '',
         };
       };
       window.__agHudSetEnabled = (next) => setHudVisible(next);
