@@ -71,7 +71,25 @@ function createAnnotatorDomEnv({ convId = 'conv-annot-1' } = {}) {
       child.parentElement = this;
       child.isConnected = true;
       this.children.push(child);
+      if (Array.isArray(this.childNodes)) this.childNodes.push(child);
       return child;
+    }
+
+    insertBefore(node, refNode) {
+      if (node.parentElement) node.remove();
+      const idx = refNode ? this.children.indexOf(refNode) : -1;
+      if (idx >= 0) {
+        node.parentElement = this;
+        node.isConnected = true;
+        this.children.splice(idx, 0, node);
+        if (Array.isArray(this.childNodes)) {
+          const cnIdx = this.childNodes.indexOf(refNode);
+          if (cnIdx >= 0) this.childNodes.splice(cnIdx, 0, node);
+          else this.childNodes.push(node);
+        }
+        return node;
+      }
+      return this.appendChild(node);
     }
 
     after(node) {
@@ -81,6 +99,11 @@ function createAnnotatorDomEnv({ convId = 'conv-annot-1' } = {}) {
       node.parentElement = this.parentElement;
       node.isConnected = true;
       this.parentElement.children.splice(idx + 1, 0, node);
+      if (Array.isArray(this.parentElement.childNodes)) {
+        const cnIdx = this.parentElement.childNodes.indexOf(this);
+        if (cnIdx >= 0) this.parentElement.childNodes.splice(cnIdx + 1, 0, node);
+        else this.parentElement.childNodes.push(node);
+      }
     }
 
     get nextSibling() {
@@ -97,6 +120,10 @@ function createAnnotatorDomEnv({ convId = 'conv-annot-1' } = {}) {
       if (this.parentElement) {
         const idx = this.parentElement.children.indexOf(this);
         if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        if (Array.isArray(this.parentElement.childNodes)) {
+          const cnIdx = this.parentElement.childNodes.indexOf(this);
+          if (cnIdx >= 0) this.parentElement.childNodes.splice(cnIdx, 1);
+        }
       }
       this.parentElement = null;
       this.isConnected = false;
@@ -320,6 +347,12 @@ function createAnnotatorDomEnv({ convId = 'conv-annot-1' } = {}) {
           if (val.includes('class="ov-root"')) {
             const ovRoot = new FakeEl('div');
             ovRoot.classList.add('ov-root');
+            const hlHover = new FakeEl('div');
+            hlHover.classList.add('composite-hl', 'composite-hl-hover');
+            const hlActive = new FakeEl('div');
+            hlActive.classList.add('composite-hl', 'composite-hl-active');
+            const hlFlash = new FakeEl('div');
+            hlFlash.classList.add('composite-hl', 'composite-hl-flash');
             const hoverBtn = new FakeEl('button');
             hoverBtn.classList.add('hover-btn');
             const selBtn = new FakeEl('button');
@@ -334,8 +367,14 @@ function createAnnotatorDomEnv({ convId = 'conv-annot-1' } = {}) {
             noteModePopover.classList.add('note-mode-popover');
             noteModePopover.setAttribute('role', 'listbox');
             noteModePopover.setAttribute('data-ag-zh-ui', '1');
+            ovRoot.appendChild(hlHover);
+            ovRoot.appendChild(hlActive);
+            ovRoot.appendChild(hlFlash);
             ovRoot.appendChild(noteModePopover);
             sr._nodes['.ov-root'] = ovRoot;
+            sr._nodes['.composite-hl-hover'] = hlHover;
+            sr._nodes['.composite-hl-active'] = hlActive;
+            sr._nodes['.composite-hl-flash'] = hlFlash;
             sr._nodes['.hover-btn'] = hoverBtn;
             sr._nodes['.sel-btn'] = selBtn;
             sr._nodes['.dock-wrap'] = dockWrap;
@@ -3623,6 +3662,513 @@ test('回归：点击 close-editor 关闭右侧批注框时 .dock-wrap 立刻按
     ctrl?.cleanup();
     if (prevResizeObserver === undefined) delete globalThis.ResizeObserver;
     else globalThis.ResizeObserver = prevResizeObserver;
+    env.restore();
+  }
+});
+
+test('回归：紧凑型嵌套列表父 li 可单独悬停高亮与点击批注，不吞并子列表且多层子项各自独立', () => {
+  const env = createAnnotatorDomEnv({ convId: 'conv-compact-nested-li' });
+  const prevCreateRange = env.fakeDocument.createRange;
+  const textNodeRects = new WeakMap();
+  let ctrl = null;
+  try {
+    const makeText = (val, rect) => {
+      const node = { nodeType: 3, nodeValue: val, textContent: val, parentElement: null };
+      if (rect) textNodeRects.set(node, rect);
+      return node;
+    };
+    const attachMixedNodes = (el, nodes) => {
+      el.childNodes = [];
+      for (const n of nodes) {
+        if (n.nodeType === 1) {
+          el.appendChild(n);
+        } else {
+          n.parentElement = el;
+          el.childNodes.push(n);
+        }
+      }
+    };
+    const clickEl = (target, x, y) => {
+      env.fakeDocument.dispatchEvent({
+        type: 'pointerdown',
+        button: 0,
+        clientX: x,
+        clientY: y,
+        target,
+        preventDefault() {},
+        stopPropagation() {},
+        composedPath: () => [target],
+      });
+      env.fakeDocument.dispatchEvent({
+        type: 'click',
+        clientX: x,
+        clientY: y,
+        target,
+        shiftKey: false,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    };
+    const closeEditorWithEsc = () => {
+      env.fakeDocument.dispatchEvent({
+        type: 'keydown',
+        key: 'Escape',
+        target: env.body,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    };
+
+    env.fakeDocument.createRange = () => {
+      let current = null;
+      return {
+        selectNodeContents(node) {
+          current = node;
+        },
+        getClientRects() {
+          const r = current ? textNodeRects.get(current) : null;
+          return r ? [r] : [];
+        },
+        getBoundingClientRect() {
+          return (current && textNodeRects.get(current)) || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+        },
+      };
+    };
+
+    env.convView.getBoundingClientRect = () => ({ left: 0, right: 1200, top: 0, bottom: 900, width: 1200, height: 900 });
+    env.sendBtn.getBoundingClientRect = () => ({ left: 860, right: 900, top: 820, bottom: 860, width: 40, height: 40 });
+
+    const rootUl = new env.FakeEl('ul');
+    const parentLi = new env.FakeEl('li');
+    const strong = new env.FakeEl('strong');
+    strong.textContent = '推荐方案：方案 A';
+    strong.getBoundingClientRect = () => ({ left: 160, right: 320, top: 200, bottom: 224, width: 160, height: 24 });
+
+    const parentTailText = makeText(' 正文说明...', { left: 322, right: 420, top: 200, bottom: 224, width: 98, height: 24 });
+
+    const subUl = new env.FakeEl('ul');
+    subUl.getBoundingClientRect = () => ({ left: 190, right: 620, top: 234, bottom: 390, width: 430, height: 156 });
+
+    const childLi1 = new env.FakeEl('li');
+    childLi1.textContent = '子项一';
+    childLi1.getBoundingClientRect = () => ({ left: 190, right: 620, top: 234, bottom: 266, width: 430, height: 32 });
+
+    const childLi2 = new env.FakeEl('li');
+    const childLi2Text = makeText('子项二', { left: 190, right: 260, top: 274, bottom: 300, width: 70, height: 26 });
+    const subSubUl = new env.FakeEl('ul');
+    subSubUl.getBoundingClientRect = () => ({ left: 220, right: 620, top: 310, bottom: 380, width: 400, height: 70 });
+    const grandChildLi = new env.FakeEl('li');
+    grandChildLi.textContent = '三级子项';
+    grandChildLi.getBoundingClientRect = () => ({ left: 220, right: 620, top: 310, bottom: 344, width: 400, height: 34 });
+    subSubUl.appendChild(grandChildLi);
+    attachMixedNodes(childLi2, [childLi2Text, subSubUl]);
+    childLi2.getBoundingClientRect = () => ({ left: 190, right: 620, top: 274, bottom: 380, width: 430, height: 106 });
+
+    subUl.appendChild(childLi1);
+    subUl.appendChild(childLi2);
+    attachMixedNodes(parentLi, [strong, parentTailText, subUl]);
+    parentLi.getBoundingClientRect = () => ({ left: 140, right: 620, top: 200, bottom: 390, width: 480, height: 190 });
+    rootUl.appendChild(parentLi);
+    env.resp.appendChild(rootUl);
+
+    ctrl = createDesktopAnnotatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      storeFactory: () =>
+        createAnnotationStore({
+          readStorage: (k) => env.storageMap.get(k) ?? null,
+          writeStorage: (k, v) => env.storageMap.set(k, v),
+          removeStorage: (k) => env.storageMap.delete(k),
+        }),
+    });
+    ctrl.start();
+
+    const styleEl = env.head.querySelector('[data-ag-annot-style="1"]');
+    assert.ok(styleEl?.textContent?.includes(':not([data-ag-annot-composite="1"])'), '宿主高亮样式必须排除复合容器本体');
+
+    const ovHost = env.body.querySelector('[data-ag-annot-overlay="1"]');
+    const hlHover = ovHost.shadowRoot.querySelector('.composite-hl-hover');
+    const hlActive = ovHost.shadowRoot.querySelector('.composite-hl-active');
+
+    // 悬停父 li 自身 <strong> 区域：高亮浮层仅覆盖父正文，不覆盖子 ul
+    env.fakeDocument.dispatchEvent({ type: 'mousemove', clientX: 200, clientY: 212, target: strong, buttons: 0 });
+    assert.equal(parentLi.getAttribute('data-ag-annot-composite'), '1');
+    assert.equal(parentLi.getAttribute('data-ag-annot-hover'), '1');
+    assert.equal(hlHover.classList.contains('is-open'), true);
+    const hoverTop = parseInt(hlHover.style.top, 10);
+    const hoverHeight = parseInt(hlHover.style.height, 10);
+    assert.ok(hoverTop + hoverHeight <= 234, `父 li 悬停高亮底部 ${hoverTop + hoverHeight} 不得越过子 ul 顶部 234`);
+
+    // 切到子项一会立即切换悬停，不再高亮父 li
+    env.fakeDocument.dispatchEvent({ type: 'mousemove', clientX: 240, clientY: 250, target: childLi1, buttons: 0 });
+    assert.equal(parentLi.getAttribute('data-ag-annot-hover'), null);
+    assert.equal(childLi1.getAttribute('data-ag-annot-hover'), '1');
+
+    // 先按 Esc 清除当前悬停，再验证移入子 ul 或父 li 下方子列表纵坐标范围均不会误高亮父 li
+    closeEditorWithEsc();
+    assert.equal(childLi1.getAttribute('data-ag-annot-hover'), null);
+    env.fakeDocument.dispatchEvent({ type: 'mousemove', clientX: 300, clientY: 320, target: subUl, buttons: 0 });
+    assert.equal(parentLi.getAttribute('data-ag-annot-hover'), null);
+    assert.equal(hlHover.classList.contains('is-open'), false);
+    env.fakeDocument.dispatchEvent({ type: 'mousemove', clientX: 150, clientY: 320, target: parentLi, buttons: 0 });
+    assert.equal(parentLi.getAttribute('data-ag-annot-hover'), null);
+
+    // 点击父 li 的 <strong>：弹出批注，quote 仅含自身正文
+    clickEl(strong, 200, 212);
+    const parentNote = ctrl.getStore().getAllAnnotations()[0];
+    assert.ok(parentNote, '点击紧凑父 li 正文必须能创建批注');
+    assert.equal(parentNote.quote, '推荐方案：方案 A 正文说明...');
+    assert.equal(hlActive.classList.contains('is-open'), true);
+    const activeTop = parseInt(hlActive.style.top, 10);
+    const activeHeight = parseInt(hlActive.style.height, 10);
+    assert.ok(activeTop + activeHeight <= 234, `父 li 编辑高亮底部 ${activeTop + activeHeight} 不得越过子 ul 顶部 234`);
+    ctrl.getStore().updateComment(parentNote.id, '父项批注');
+    closeEditorWithEsc();
+
+    // 槽位必须紧贴父正文下方、严格位于子 ul 之前
+    const parentSlot = parentLi.children.find((c) => c.getAttribute?.('data-ag-annot-slot') === '1');
+    assert.ok(parentSlot, '父 li 应挂载行内批注槽位');
+    assert.equal(parentSlot.nextSibling, subUl, '父 li 的批注槽位必须位于子 ul 之前');
+    const parentKeyBefore = ctrl.getStore().getById(parentNote.id).blockKey;
+    for (let i = 0; i < 3; i += 1) {
+      ctrl.setEnabled(true);
+      assert.equal(
+        parentLi.children.find((c) => c.getAttribute?.('data-ag-annot-slot') === '1'),
+        parentSlot,
+        '多次刷新后父 li 槽位节点应稳定不重建'
+      );
+      assert.equal(ctrl.getStore().getById(parentNote.id).blockKey, parentKeyBefore, '父 li blockKey 不可漂移');
+    }
+
+    // 子项一、子项二（复合父 li）、三级子项均可独立点击批注
+    clickEl(childLi1, 240, 250);
+    const nChild1 = ctrl.getStore().getAllAnnotations().find((n) => n.quote === '子项一');
+    assert.ok(nChild1, '子项一应可独立批注');
+    ctrl.getStore().updateComment(nChild1.id, '子项一批注');
+    closeEditorWithEsc();
+
+    clickEl(childLi2, 220, 286);
+    const nChild2 = ctrl.getStore().getAllAnnotations().find((n) => n.quote === '子项二');
+    assert.ok(nChild2, '二级复合父 li 子项二应可独立批注且不吞并三级子项');
+    ctrl.getStore().updateComment(nChild2.id, '子项二批注');
+    closeEditorWithEsc();
+    const child2Slot = childLi2.children.find((c) => c.getAttribute?.('data-ag-annot-slot') === '1');
+    assert.ok(child2Slot && child2Slot.nextSibling === subSubUl, '二级复合 li 槽位应位于三级子 ul 之前');
+
+    clickEl(grandChildLi, 260, 326);
+    const nGrand = ctrl.getStore().getAllAnnotations().find((n) => n.quote === '三级子项');
+    assert.ok(nGrand, '三级子项应可独立批注');
+    ctrl.getStore().updateComment(nGrand.id, '三级子项批注');
+    closeEditorWithEsc();
+
+    assert.equal(ctrl.getStore().getReadyAnnotations().length, 4);
+  } finally {
+    ctrl?.cleanup();
+    env.fakeDocument.createRange = prevCreateRange;
+    env.restore();
+  }
+});
+
+test('回归：宽松嵌套列表、混合列表与带代码块列表项各自独立点击批注且互不吞并', () => {
+  const env = createAnnotatorDomEnv({ convId: 'conv-loose-mixed-li' });
+  let ctrl = null;
+  try {
+    const makeText = (val) => ({ nodeType: 3, nodeValue: val, textContent: val, parentElement: null });
+    const attachMixedNodes = (el, nodes) => {
+      el.childNodes = [];
+      for (const n of nodes) {
+        if (n.nodeType === 1) el.appendChild(n);
+        else {
+          n.parentElement = el;
+          el.childNodes.push(n);
+        }
+      }
+    };
+    const clickEl = (target, x = 220, y = 220) => {
+      env.fakeDocument.dispatchEvent({
+        type: 'pointerdown',
+        button: 0,
+        clientX: x,
+        clientY: y,
+        target,
+        preventDefault() {},
+        stopPropagation() {},
+        composedPath: () => [target],
+      });
+      env.fakeDocument.dispatchEvent({
+        type: 'click',
+        clientX: x,
+        clientY: y,
+        target,
+        shiftKey: false,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    };
+
+    env.convView.getBoundingClientRect = () => ({ left: 0, right: 1200, top: 0, bottom: 900, width: 1200, height: 900 });
+    env.sendBtn.getBoundingClientRect = () => ({ left: 860, right: 900, top: 820, bottom: 860, width: 40, height: 40 });
+
+    const ul = new env.FakeEl('ul');
+
+    // 1. 宽松嵌套列表：<li><p><strong>宽松推荐：</strong>正文</p><ul><li>宽松子项</li></ul></li>
+    const looseLi = new env.FakeEl('li');
+    const looseP = new env.FakeEl('p');
+    const looseStrong = new env.FakeEl('strong');
+    looseStrong.textContent = '宽松推荐：';
+    attachMixedNodes(looseP, [looseStrong, makeText('正文')]);
+    const looseSubUl = new env.FakeEl('ul');
+    const looseChildLi = new env.FakeEl('li');
+    looseChildLi.textContent = '宽松子项';
+    looseSubUl.appendChild(looseChildLi);
+    looseLi.appendChild(looseP);
+    looseLi.appendChild(looseSubUl);
+
+    // 2. 混合列表：<li>直接引导语<p>补充段落</p><ul><li>混合子项</li></ul></li>
+    const mixedLi = new env.FakeEl('li');
+    const mixedP = new env.FakeEl('p');
+    mixedP.textContent = '补充段落';
+    const mixedSubUl = new env.FakeEl('ul');
+    const mixedChildLi = new env.FakeEl('li');
+    mixedChildLi.textContent = '混合子项';
+    mixedSubUl.appendChild(mixedChildLi);
+    attachMixedNodes(mixedLi, [makeText('直接引导语'), mixedP, mixedSubUl]);
+
+    // 3. 带代码块列表项：<li>先执行检查：<pre><code>npm test</code></pre></li>
+    const codeLi = new env.FakeEl('li');
+    const pre = new env.FakeEl('pre');
+    const code = new env.FakeEl('code');
+    code.textContent = 'npm test';
+    pre.appendChild(code);
+    attachMixedNodes(codeLi, [makeText('先执行检查：'), pre]);
+
+    ul.appendChild(looseLi);
+    ul.appendChild(mixedLi);
+    ul.appendChild(codeLi);
+    env.resp.appendChild(ul);
+
+    ctrl = createDesktopAnnotatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      storeFactory: () =>
+        createAnnotationStore({
+          readStorage: (k) => env.storageMap.get(k) ?? null,
+          writeStorage: (k, v) => env.storageMap.set(k, v),
+          removeStorage: (k) => env.storageMap.delete(k),
+        }),
+    });
+    ctrl.start();
+
+    // 宽松嵌套列表：父 li 自身无文本不重复成块，<p> 与子 li 各自独立
+    clickEl(looseP);
+    const nLooseP = ctrl.getStore().getAllAnnotations().find((n) => n.quote === '宽松推荐：正文');
+    assert.ok(nLooseP, '宽松嵌套列表的 <p> 应独立成块可批注');
+    ctrl.getStore().updateComment(nLooseP.id, '宽松段批注');
+    assert.equal(looseLi.getAttribute('data-ag-annot-composite'), null, '宽松嵌套父 li 不应作为复合块成块');
+
+    clickEl(looseChildLi);
+    assert.ok(ctrl.getStore().getAllAnnotations().find((n) => n.quote === '宽松子项'));
+
+    // 混合列表：直接引导语、补充段落、混合子项全部可独立批注
+    clickEl(mixedLi);
+    const nMixedLead = ctrl.getStore().getAllAnnotations().find((n) => n.quote === '直接引导语');
+    assert.ok(nMixedLead, '混合列表父 li 直接文本应独立可批注且不吞并 <p> 和 <ul>');
+    ctrl.getStore().updateComment(nMixedLead.id, '引导语批注');
+
+    clickEl(mixedP);
+    const nMixedP = ctrl.getStore().getAllAnnotations().find((n) => n.quote === '补充段落');
+    assert.ok(nMixedP, '混合列表内的 <p> 应独立可批注');
+    ctrl.getStore().updateComment(nMixedP.id, '补充段批注');
+
+    clickEl(mixedChildLi);
+    assert.ok(ctrl.getStore().getAllAnnotations().find((n) => n.quote === '混合子项'));
+
+    // 带代码块列表项：说明文本与 <pre> 各自独立批注
+    clickEl(codeLi);
+    const nCodeLead = ctrl.getStore().getAllAnnotations().find((n) => n.quote === '先执行检查：');
+    assert.ok(nCodeLead, '带代码块的 li 文本应独立可批注且不吞并 <pre>');
+    ctrl.getStore().updateComment(nCodeLead.id, '说明批注');
+
+    clickEl(pre);
+    const nPre = ctrl.getStore().getAllAnnotations().find((n) => n.quote === 'npm test');
+    assert.ok(nPre, '列表项内的 <pre> 代码块应独立可批注');
+    ctrl.getStore().updateComment(nPre.id, '命令批注');
+
+    // 验证复合 li 的槽位均位于第一个子块之前
+    env.fakeDocument.dispatchEvent({ type: 'keydown', key: 'Escape', target: env.body, preventDefault() {}, stopPropagation() {} });
+    const mixedSlot = mixedLi.children.find((c) => c.getAttribute?.('data-ag-annot-slot') === '1');
+    assert.ok(mixedSlot && mixedSlot.nextSibling === mixedP, '混合 li 槽位应位于 <p> 之前');
+    const codeSlot = codeLi.children.find((c) => c.getAttribute?.('data-ag-annot-slot') === '1');
+    assert.ok(codeSlot && codeSlot.nextSibling === pre, '带代码块 li 槽位应位于 <pre> 之前');
+  } finally {
+    ctrl?.cleanup();
+    env.restore();
+  }
+});
+
+test('回归：BLOCKQUOTE 纯文本、纯子块、混合子块与嵌套引用全覆盖，且 cleanup 彻底清理标记与浮层', () => {
+  const env = createAnnotatorDomEnv({ convId: 'conv-blockquote-composite' });
+  let ctrl = null;
+  try {
+    const makeText = (val) => ({ nodeType: 3, nodeValue: val, textContent: val, parentElement: null });
+    const attachMixedNodes = (el, nodes) => {
+      el.childNodes = [];
+      for (const n of nodes) {
+        if (n.nodeType === 1) el.appendChild(n);
+        else {
+          n.parentElement = el;
+          el.childNodes.push(n);
+        }
+      }
+    };
+    const clickEl = (target, x = 220, y = 212) => {
+      env.fakeDocument.dispatchEvent({
+        type: 'pointerdown',
+        button: 0,
+        clientX: x,
+        clientY: y,
+        target,
+        preventDefault() {},
+        stopPropagation() {},
+        composedPath: () => [target],
+      });
+      env.fakeDocument.dispatchEvent({
+        type: 'click',
+        clientX: x,
+        clientY: y,
+        target,
+        shiftKey: false,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    };
+
+    env.convView.getBoundingClientRect = () => ({ left: 0, right: 1200, top: 0, bottom: 900, width: 1200, height: 900 });
+    env.sendBtn.getBoundingClientRect = () => ({ left: 860, right: 900, top: 820, bottom: 860, width: 40, height: 40 });
+
+    // 1. 纯直接文本 blockquote
+    const plainBq = new env.FakeEl('blockquote');
+    plainBq.textContent = '纯文本引用';
+
+    // 2. 纯子块 blockquote（<p>）
+    const pOnlyBq = new env.FakeEl('blockquote');
+    const bqP1 = new env.FakeEl('p');
+    bqP1.textContent = '引用段1';
+    const bqP2 = new env.FakeEl('p');
+    bqP2.textContent = '引用段2';
+    pOnlyBq.appendChild(bqP1);
+    pOnlyBq.appendChild(bqP2);
+
+    // 3. 纯子块 blockquote（<h3> + <pre>）
+    const hPreBq = new env.FakeEl('blockquote');
+    const bqH3 = new env.FakeEl('h3');
+    bqH3.textContent = '引用标题';
+    const bqPre = new env.FakeEl('pre');
+    bqPre.textContent = 'console.log(1)';
+    hPreBq.appendChild(bqH3);
+    hPreBq.appendChild(bqPre);
+
+    // 4. 混合 blockquote：<strong>注意：</strong>直接前导语<ul><li>引用子项</li></ul>
+    const mixedBq = new env.FakeEl('blockquote');
+    const bqStrong = new env.FakeEl('strong');
+    bqStrong.textContent = '注意：';
+    bqStrong.getBoundingClientRect = () => ({ left: 160, right: 240, top: 200, bottom: 224, width: 80, height: 24 });
+    const bqUl = new env.FakeEl('ul');
+    bqUl.getBoundingClientRect = () => ({ left: 180, right: 600, top: 236, bottom: 280, width: 420, height: 44 });
+    const bqLi = new env.FakeEl('li');
+    bqLi.textContent = '引用子项';
+    bqLi.getBoundingClientRect = () => ({ left: 180, right: 600, top: 236, bottom: 270, width: 420, height: 34 });
+    bqUl.appendChild(bqLi);
+    attachMixedNodes(mixedBq, [bqStrong, makeText('直接前导语'), bqUl]);
+    mixedBq.getBoundingClientRect = () => ({ left: 140, right: 600, top: 200, bottom: 280, width: 460, height: 80 });
+
+    // 5. 嵌套 blockquote：<blockquote>外层直接文字<blockquote><p>内层引用</p></blockquote></blockquote>
+    const outerBq = new env.FakeEl('blockquote');
+    const innerBq = new env.FakeEl('blockquote');
+    const innerP = new env.FakeEl('p');
+    innerP.textContent = '内层引用';
+    innerBq.appendChild(innerP);
+    attachMixedNodes(outerBq, [makeText('外层直接文字'), innerBq]);
+    outerBq.getBoundingClientRect = () => ({ left: 140, right: 600, top: 300, bottom: 380, width: 460, height: 80 });
+    innerBq.getBoundingClientRect = () => ({ left: 160, right: 600, top: 336, bottom: 376, width: 440, height: 40 });
+
+    env.resp.appendChild(plainBq);
+    env.resp.appendChild(pOnlyBq);
+    env.resp.appendChild(hPreBq);
+    env.resp.appendChild(mixedBq);
+    env.resp.appendChild(outerBq);
+
+    ctrl = createDesktopAnnotatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      storeFactory: () =>
+        createAnnotationStore({
+          readStorage: (k) => env.storageMap.get(k) ?? null,
+          writeStorage: (k, v) => env.storageMap.set(k, v),
+          removeStorage: (k) => env.storageMap.delete(k),
+        }),
+    });
+    ctrl.start();
+
+    clickEl(plainBq);
+    assert.ok(ctrl.getStore().getAllAnnotations().find((n) => n.quote === '纯文本引用'));
+
+    clickEl(bqP1);
+    assert.ok(ctrl.getStore().getAllAnnotations().find((n) => n.quote === '引用段1'));
+    clickEl(bqP2);
+    assert.ok(ctrl.getStore().getAllAnnotations().find((n) => n.quote === '引用段2'));
+
+    clickEl(bqH3);
+    assert.ok(ctrl.getStore().getAllAnnotations().find((n) => n.quote === '引用标题'));
+    clickEl(bqPre);
+    assert.ok(ctrl.getStore().getAllAnnotations().find((n) => n.quote === 'console.log(1)'));
+    assert.equal(pOnlyBq.getAttribute('data-ag-annot-composite'), null);
+    assert.equal(hPreBq.getAttribute('data-ag-annot-composite'), null);
+
+    // 混合 blockquote：先收起上一个编辑浮窗，再验证前导语高亮不覆盖 ul，槽位在 ul 之前，子 li 独立
+    env.fakeDocument.dispatchEvent({ type: 'keydown', key: 'Escape', target: env.body, preventDefault() {}, stopPropagation() {} });
+    const ovHost = env.body.querySelector('[data-ag-annot-overlay="1"]');
+    const hlHover = ovHost.shadowRoot.querySelector('.composite-hl-hover');
+    env.fakeDocument.dispatchEvent({ type: 'mousemove', clientX: 200, clientY: 212, target: bqStrong, buttons: 0 });
+    assert.equal(mixedBq.getAttribute('data-ag-annot-composite'), '1');
+    assert.equal(hlHover.classList.contains('is-open'), true);
+    assert.ok(parseInt(hlHover.style.top, 10) + parseInt(hlHover.style.height, 10) <= 236);
+
+    clickEl(bqStrong);
+    const nMixedBq = ctrl.getStore().getAllAnnotations().find((n) => n.quote === '注意：直接前导语');
+    assert.ok(nMixedBq, '混合 blockquote 自身文本应独立可批注');
+    ctrl.getStore().updateComment(nMixedBq.id, '引用前导语批注');
+
+    clickEl(bqLi, 220, 250);
+    assert.ok(ctrl.getStore().getAllAnnotations().find((n) => n.quote === '引用子项'));
+
+    // 嵌套 blockquote：外层直接文字独立可批注且不吞并内层
+    clickEl(outerBq, 200, 312);
+    const nOuterBq = ctrl.getStore().getAllAnnotations().find((n) => n.quote === '外层直接文字');
+    assert.ok(nOuterBq, '嵌套 blockquote 外层直接文字应独立可批注');
+    ctrl.getStore().updateComment(nOuterBq.id, '外层引用批注');
+
+    clickEl(innerP, 220, 350);
+    assert.ok(ctrl.getStore().getAllAnnotations().find((n) => n.quote === '内层引用'));
+
+    env.fakeDocument.dispatchEvent({ type: 'keydown', key: 'Escape', target: env.body, preventDefault() {}, stopPropagation() {} });
+    const mixedBqSlot = mixedBq.children.find((c) => c.getAttribute?.('data-ag-annot-slot') === '1');
+    assert.ok(mixedBqSlot && mixedBqSlot.nextSibling === bqUl, '混合 blockquote 槽位应位于子 ul 之前');
+    const outerBqSlot = outerBq.children.find((c) => c.getAttribute?.('data-ag-annot-slot') === '1');
+    assert.ok(outerBqSlot && outerBqSlot.nextSibling === innerBq, '嵌套 blockquote 槽位应位于内层 blockquote 之前');
+
+    // 验证 cleanup 清理干净
+    ctrl.cleanup();
+    assert.equal(env.body.querySelectorAll('[data-ag-annot-composite="1"]').length, 0);
+    assert.equal(env.body.querySelectorAll('[data-ag-annot-hover="1"]').length, 0);
+    assert.equal(env.body.querySelectorAll('[data-ag-annot-active="1"]').length, 0);
+    assert.equal(env.body.querySelectorAll('[data-ag-annot-marked="1"]').length, 0);
+    assert.equal(env.body.querySelectorAll('[data-ag-annot-slot="1"]').length, 0);
+  } finally {
+    ctrl?.cleanup();
     env.restore();
   }
 });

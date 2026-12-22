@@ -21,9 +21,15 @@ export function createDesktopAnnotatorController({
   const OVERLAY_ATTR = 'data-ag-annot-overlay';
   const EDITOR_ATTR = 'data-ag-annot-editor';
   const SLOT_ATTR = 'data-ag-annot-slot';
+  const COMPOSITE_ATTR = 'data-ag-annot-composite';
   const BUBBLE_VIEW_ATTR = 'data-ag-annot-bubble-view';
   const INLINE_SEND_ATTR = 'data-ag-annot-inline-send';
   const THEME_ROOT_ATTR = 'data-ag-annot-theme';
+  const LI_NESTED_SUB_BLOCK_SELECTOR = 'ul, ol, blockquote, pre, table, h1, h2, h3, h4, h5, h6';
+  const BQ_NESTED_SUB_BLOCK_SELECTOR = 'p, li, ul, ol, blockquote, pre, table, h1, h2, h3, h4, h5, h6';
+  const COMPOSITE_EXCLUDED_CHILD_TAGS = new Set([
+    'UL', 'OL', 'P', 'LI', 'BLOCKQUOTE', 'PRE', 'TABLE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+  ]);
   const NON_MAIN_COMPOSER_SELECTOR =
     '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
   const AI_RESPONSE_SELECTOR =
@@ -52,6 +58,8 @@ export function createDesktopAnnotatorController({
   let pendingBlockClickDown = null;
   let lastWindowFocusAt = 0;
   let hoveredBlockEl = null;
+  let activeBlockEl = null;
+  let flashingBlockEl = null;
   let lastHoverBtnRect = null;
   let hoverLeaveTimer = null;
   let hoveringHoverBtn = false;
@@ -966,7 +974,167 @@ export function createDesktopAnnotatorController({
     'P', 'DIV', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE', 'UL', 'OL', 'SECTION', 'ARTICLE',
   ]);
 
-  function collectCleanNodeText(node, parts) {
+  function isCompositeContainerBlock(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'LI') {
+      return Boolean(el.querySelector?.(LI_NESTED_SUB_BLOCK_SELECTOR));
+    }
+    if (tag === 'BLOCKQUOTE') {
+      return Boolean(el.querySelector?.(BQ_NESTED_SUB_BLOCK_SELECTOR));
+    }
+    return false;
+  }
+
+  function findFirstNestedSubBlockChild(blockEl) {
+    if (!blockEl || blockEl.nodeType !== 1) return null;
+    const kids = blockEl.children || [];
+    for (let i = 0; i < kids.length; i += 1) {
+      const child = kids[i];
+      if (!child || child.nodeType !== 1) continue;
+      if (child.getAttribute?.(SLOT_ATTR) === '1' || child.getAttribute?.('data-ag-zh-ui') === '1') {
+        continue;
+      }
+      const tag = String(child.tagName || '').toUpperCase();
+      if (
+        COMPOSITE_EXCLUDED_CHILD_TAGS.has(tag) ||
+        Boolean(child.querySelector?.(BQ_NESTED_SUB_BLOCK_SELECTOR))
+      ) {
+        return child;
+      }
+    }
+    return null;
+  }
+
+  function isValidRect(r) {
+    return Boolean(r && (r.width > 0 || r.height > 0));
+  }
+
+  function getBlockOwnRect(blockEl) {
+    if (!blockEl || !blockEl.isConnected) return null;
+    const blockRect = blockEl.getBoundingClientRect?.();
+    if (!blockRect) return null;
+    if (!isCompositeContainerBlock(blockEl)) return blockRect;
+
+    const firstSubChild = findFirstNestedSubBlockChild(blockEl);
+    const rawSubRect = firstSubChild?.getBoundingClientRect?.() || null;
+    const firstSubRect = isValidRect(rawSubRect) ? rawSubRect : null;
+    const childList = blockEl.childNodes && blockEl.childNodes.length > 0
+      ? blockEl.childNodes
+      : blockEl.children && blockEl.children.length > 0
+        ? blockEl.children
+        : [];
+
+    const rects = [];
+    for (let i = 0; i < childList.length; i += 1) {
+      const node = childList[i];
+      if (!node) continue;
+      if (firstSubChild && node === firstSubChild) break;
+      if (node.nodeType === 1) {
+        const tag = String(node.tagName || '').toUpperCase();
+        if (
+          tag === 'STYLE' ||
+          tag === 'SCRIPT' ||
+          node.getAttribute?.(SLOT_ATTR) === '1' ||
+          node.getAttribute?.('data-ag-zh-ui') === '1' ||
+          COMPOSITE_EXCLUDED_CHILD_TAGS.has(tag)
+        ) {
+          continue;
+        }
+        const clientRects = typeof node.getClientRects === 'function' ? node.getClientRects() : null;
+        let pushed = false;
+        if (clientRects && clientRects.length > 0) {
+          for (let j = 0; j < clientRects.length; j += 1) {
+            const cr = clientRects[j];
+            if (!isValidRect(cr)) continue;
+            if (!firstSubRect || cr.bottom <= firstSubRect.top + 1) {
+              rects.push(cr);
+              pushed = true;
+            }
+          }
+        }
+        if (!pushed) {
+          const nr = node.getBoundingClientRect?.();
+          if (isValidRect(nr) && (!firstSubRect || nr.bottom <= firstSubRect.top + 1)) {
+            rects.push(nr);
+          }
+        }
+      } else if (
+        node.nodeType === 3 &&
+        String(node.nodeValue || '').trim().length > 0 &&
+        typeof document !== 'undefined' &&
+        typeof document.createRange === 'function'
+      ) {
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const clientRects = typeof range.getClientRects === 'function' ? range.getClientRects() : null;
+          let pushed = false;
+          if (clientRects && clientRects.length > 0) {
+            for (let j = 0; j < clientRects.length; j += 1) {
+              const cr = clientRects[j];
+              if (!isValidRect(cr)) continue;
+              if (!firstSubRect || cr.bottom <= firstSubRect.top + 1) {
+                rects.push(cr);
+                pushed = true;
+              }
+            }
+          }
+          if (!pushed) {
+            const rr = range.getBoundingClientRect?.();
+            if (isValidRect(rr) && (!firstSubRect || rr.bottom <= firstSubRect.top + 1)) {
+              rects.push(rr);
+            }
+          }
+        } catch {}
+      }
+    }
+
+    if (rects.length > 0) {
+      let minLeft = Infinity;
+      let minTop = Infinity;
+      let maxRight = -Infinity;
+      let maxBottom = -Infinity;
+      for (const r of rects) {
+        if (r.left < minLeft) minLeft = r.left;
+        if (r.top < minTop) minTop = r.top;
+        if (r.right > maxRight) maxRight = r.right;
+        if (r.bottom > maxBottom) maxBottom = r.bottom;
+      }
+      if (firstSubRect && firstSubRect.top > minTop + 2 && maxBottom > firstSubRect.top) {
+        maxBottom = firstSubRect.top - 1;
+      }
+      const tag = String(blockEl.tagName || '').toUpperCase();
+      const left = tag === 'BLOCKQUOTE'
+        ? Math.max(blockRect.left, minLeft)
+        : (blockRect.width > 0 ? Math.min(minLeft, blockRect.left) : minLeft);
+      const right = blockRect.width > 0 ? Math.max(maxRight, blockRect.right) : maxRight;
+      return {
+        left,
+        top: minTop,
+        right,
+        bottom: maxBottom,
+        width: Math.max(0, right - left),
+        height: Math.max(0, maxBottom - minTop),
+      };
+    }
+
+    if (firstSubRect && firstSubRect.top > blockRect.top + 4) {
+      const bottom = Math.max(blockRect.top + 1, firstSubRect.top - 2);
+      return {
+        left: blockRect.left,
+        top: blockRect.top,
+        right: blockRect.right,
+        bottom,
+        width: blockRect.width,
+        height: Math.max(0, bottom - blockRect.top),
+      };
+    }
+
+    return blockRect;
+  }
+
+  function collectCleanNodeText(node, parts, skipSubBlocks = false) {
     if (!node) return;
     if (node.nodeType === 3) {
       if (node.nodeValue) parts.push(node.nodeValue);
@@ -980,6 +1148,12 @@ export function createDesktopAnnotatorController({
       node.getAttribute?.(SLOT_ATTR) === '1' ||
       node.getAttribute?.('data-ag-zh-ui') === '1'
     ) {
+      return;
+    }
+    if (skipSubBlocks && COMPOSITE_EXCLUDED_CHILD_TAGS.has(tag)) {
+      if (parts.length > 0 && !String(parts[parts.length - 1]).endsWith('\n')) {
+        parts.push('\n');
+      }
       return;
     }
     if (tag === 'BR') {
@@ -997,7 +1171,7 @@ export function createDesktopAnnotatorController({
         : null;
     if (childList) {
       for (let i = 0; i < childList.length; i += 1) {
-        collectCleanNodeText(childList[i], parts);
+        collectCleanNodeText(childList[i], parts, skipSubBlocks);
       }
     } else if (typeof node.textContent === 'string' && node.textContent.length > 0) {
       parts.push(node.textContent);
@@ -1011,6 +1185,7 @@ export function createDesktopAnnotatorController({
     try {
       // 始终走同一条纯 DOM 遍历路径并跳过自身注入的槽位节点，确保插入 slotHost 前后文本与 blockKey 100% 逐字节一致，彻底根治列表项批注反复闪现折叠
       const parts = [];
+      const skipSubBlocks = isCompositeContainerBlock(el);
       const childList = el.childNodes && el.childNodes.length > 0
         ? el.childNodes
         : el.children && el.children.length > 0
@@ -1018,7 +1193,7 @@ export function createDesktopAnnotatorController({
           : null;
       if (childList) {
         for (let i = 0; i < childList.length; i += 1) {
-          collectCleanNodeText(childList[i], parts);
+          collectCleanNodeText(childList[i], parts, skipSubBlocks);
         }
       } else if (typeof el.textContent === 'string') {
         parts.push(el.textContent);
@@ -1038,17 +1213,11 @@ export function createDesktopAnnotatorController({
     if (!el || !el.isConnected) return false;
     if (el.closest?.('[data-ag-zh-ui="1"]')) return false;
     const tag = el.tagName;
-    if (tag === 'LI') {
-      if (el.querySelector?.('ul, ol')) return false;
-    }
     if (tag === 'P') {
       const parentLi = el.parentElement?.closest?.('li');
-      if (parentLi && container.contains(parentLi) && !parentLi.querySelector?.('ul, ol')) {
+      if (parentLi && container.contains(parentLi) && !isCompositeContainerBlock(parentLi)) {
         return false;
       }
-    }
-    if (tag === 'BLOCKQUOTE') {
-      if (el.querySelector?.('p, li')) return false;
     }
     const text = extractCleanBlockText(el);
     return text.length > 0;
@@ -1071,6 +1240,7 @@ export function createDesktopAnnotatorController({
     );
 
     const usedKeys = new Set();
+    const compositeEls = new Set();
     containers.forEach((container, respIdx) => {
       const rawBlocks = Array.from(container.querySelectorAll(BLOCK_TAG_SELECTOR));
       const blocks = rawBlocks.filter((el) => isValidAnnotatableBlock(el, container));
@@ -1086,6 +1256,13 @@ export function createDesktopAnnotatorController({
           key = `${key}#${dup}`;
         }
         usedKeys.add(key);
+        const isComposite = isCompositeContainerBlock(el);
+        if (isComposite) {
+          el.setAttribute?.(COMPOSITE_ATTR, '1');
+          compositeEls.add(el);
+        } else {
+          el.removeAttribute?.(COMPOSITE_ATTR);
+        }
         const meta = {
           blockKey: key,
           respIdx,
@@ -1093,11 +1270,18 @@ export function createDesktopAnnotatorController({
           text,
           container,
           el,
+          isComposite,
         };
         blockKeyToEl.set(key, el);
         elToBlockMeta.set(el, meta);
       });
     });
+
+    if (document.querySelectorAll) {
+      document.querySelectorAll(`[${COMPOSITE_ATTR}="1"]`).forEach((el) => {
+        if (!compositeEls.has(el)) el.removeAttribute?.(COMPOSITE_ATTR);
+      });
+    }
 
     if (store) {
       const all = store.getAllAnnotations();
@@ -1142,7 +1326,7 @@ export function createDesktopAnnotatorController({
     let bestDist = Infinity;
     for (const el of blockKeyToEl.values()) {
       if (!el || !el.isConnected || el === container || !container.contains?.(el)) continue;
-      const r = el.getBoundingClientRect?.();
+      const r = getBlockOwnRect(el);
       if (!r || (r.width === 0 && r.height === 0)) continue;
       if (clientY >= r.top - 4 && clientY <= r.bottom + 4) {
         return el;
@@ -1156,28 +1340,47 @@ export function createDesktopAnnotatorController({
     return bestDist <= 28 ? bestEl : null;
   }
 
-  function findAnnotatableBlockFromTarget(node, clientX, clientY) {
+  function findAnnotatableBlockFromTarget(node, clientX, clientY, { allowNearestFallback = true } = {}) {
     if (!node) return null;
     let cur = node.nodeType === 1 ? node : node.parentElement;
     if (!cur || cur.closest?.('[data-ag-zh-ui="1"]')) return null;
     const container = cur.closest?.(AI_RESPONSE_SELECTOR);
     if (!container || container.closest?.(NON_MAIN_COMPOSER_SELECTOR)) return null;
 
-    let probe = cur;
-    while (probe && container.contains(probe)) {
-      if (elToBlockMeta.has(probe)) return probe;
-      if (probe === container) break;
-      probe = probe.parentElement;
-    }
+    const resolveFromAncestors = (startEl) => {
+      let probe = startEl;
+      let passedSubBlock = false;
+      while (probe && container.contains(probe)) {
+        if (elToBlockMeta.has(probe)) {
+          const meta = elToBlockMeta.get(probe);
+          if (!meta?.isComposite) return probe;
+          if (passedSubBlock) break;
+          if (probe === startEl && Number.isFinite(clientY)) {
+            const ownRect = getBlockOwnRect(probe);
+            const fullRect = probe.getBoundingClientRect?.();
+            if (ownRect && fullRect && ownRect.bottom < fullRect.bottom - 2 && clientY > ownRect.bottom + 8) {
+              break;
+            }
+          }
+          return probe;
+        }
+        if (probe === container) break;
+        if (COMPOSITE_EXCLUDED_CHILD_TAGS.has(String(probe.tagName || '').toUpperCase())) {
+          passedSubBlock = true;
+        }
+        probe = probe.parentElement;
+      }
+      return null;
+    };
+
+    const firstHit = resolveFromAncestors(cur);
+    if (firstHit) return firstHit;
 
     scanResponseBlocks();
-    probe = cur;
-    while (probe && container.contains(probe)) {
-      if (elToBlockMeta.has(probe)) return probe;
-      if (probe === container) break;
-      probe = probe.parentElement;
-    }
+    const secondHit = resolveFromAncestors(cur);
+    if (secondHit) return secondHit;
     if (elToBlockMeta.has(container)) return container;
+    if (!allowNearestFallback) return null;
     // 点击落在 AI 回复内的行尾空白、列表缩进区或段间间隙时，按纵向最近距离命中对应段落
     return findNearestBlockInContainer(container, clientY);
   }
@@ -1186,7 +1389,7 @@ export function createDesktopAnnotatorController({
   function buildHostPageStyles() {
     return `
       /* 用外扩 box-shadow 撑出 6px 轻盈留白：仅在悬停/编辑/定位时出现，收起后不框死正文，绝不把原文和批注包成同一个颜色块 */
-      [data-ag-annot-hover="1"] {
+      [data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(10, 122, 255, 0.055) !important;
         border-radius: 6px !important;
         box-shadow:
@@ -1194,15 +1397,15 @@ export function createDesktopAnnotatorController({
           0 0 0 6.2px rgba(10, 122, 255, 0.30) !important;
         transition: background-color 0.16s ease, box-shadow 0.16s ease !important;
       }
-      [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
-      [data-ag-annot-active="1"] {
+      [data-ag-annot-marked="1"][data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]),
+      [data-ag-annot-active="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(10, 122, 255, 0.085) !important;
         border-radius: 6px !important;
         box-shadow:
           0 0 0 5px rgba(10, 122, 255, 0.085),
           0 0 0 6.4px rgba(10, 122, 255, 0.54) !important;
       }
-      [data-ag-annot-flash="1"] {
+      [data-ag-annot-flash="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(10, 122, 255, 0.15) !important;
         border-radius: 6px !important;
         box-shadow:
@@ -1211,20 +1414,20 @@ export function createDesktopAnnotatorController({
         transition: background-color 0.22s ease, box-shadow 0.22s ease !important;
       }
 
-      html[data-ag-annot-dark="1"] [data-ag-annot-hover="1"] {
+      html[data-ag-annot-dark="1"] [data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(100, 210, 255, 0.075) !important;
         box-shadow:
           0 0 0 5px rgba(100, 210, 255, 0.075),
           0 0 0 6.2px rgba(100, 210, 255, 0.32) !important;
       }
-      html[data-ag-annot-dark="1"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
-      html[data-ag-annot-dark="1"] [data-ag-annot-active="1"] {
+      html[data-ag-annot-dark="1"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]),
+      html[data-ag-annot-dark="1"] [data-ag-annot-active="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(100, 210, 255, 0.115) !important;
         box-shadow:
           0 0 0 5px rgba(100, 210, 255, 0.115),
           0 0 0 6.4px rgba(100, 210, 255, 0.60) !important;
       }
-      html[data-ag-annot-dark="1"] [data-ag-annot-flash="1"] {
+      html[data-ag-annot-dark="1"] [data-ag-annot-flash="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(100, 210, 255, 0.18) !important;
         box-shadow:
           0 0 0 6px rgba(100, 210, 255, 0.18),
@@ -1232,117 +1435,117 @@ export function createDesktopAnnotatorController({
       }
 
       /* 3 套复古未来主义主题的宿主段落外扩呼吸框（浅色 / 深色） */
-      html[data-ag-annot-theme="apollo"] [data-ag-annot-hover="1"] {
+      html[data-ag-annot-theme="apollo"] [data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(45, 110, 150, 0.055) !important;
         box-shadow:
           0 0 0 5px rgba(45, 110, 150, 0.055),
           0 0 0 6.2px rgba(45, 110, 150, 0.30) !important;
       }
-      html[data-ag-annot-theme="apollo"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
-      html[data-ag-annot-theme="apollo"] [data-ag-annot-active="1"] {
+      html[data-ag-annot-theme="apollo"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]),
+      html[data-ag-annot-theme="apollo"] [data-ag-annot-active="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(45, 110, 150, 0.085) !important;
         box-shadow:
           0 0 0 5px rgba(45, 110, 150, 0.085),
           0 0 0 6.4px rgba(45, 110, 150, 0.54) !important;
       }
-      html[data-ag-annot-theme="apollo"] [data-ag-annot-flash="1"] {
+      html[data-ag-annot-theme="apollo"] [data-ag-annot-flash="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(45, 110, 150, 0.15) !important;
         box-shadow:
           0 0 0 6px rgba(45, 110, 150, 0.15),
           0 0 0 8px rgba(45, 110, 150, 0.68) !important;
       }
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-hover="1"] {
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(108, 232, 164, 0.075) !important;
         box-shadow:
           0 0 0 5px rgba(108, 232, 164, 0.075),
           0 0 0 6.2px rgba(108, 232, 164, 0.32) !important;
       }
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-active="1"] {
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]),
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-active="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(108, 232, 164, 0.115) !important;
         box-shadow:
           0 0 0 5px rgba(108, 232, 164, 0.115),
           0 0 0 6.4px rgba(108, 232, 164, 0.60) !important;
       }
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-flash="1"] {
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-flash="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(108, 232, 164, 0.18) !important;
         box-shadow:
           0 0 0 6px rgba(108, 232, 164, 0.18),
           0 0 0 8px rgba(108, 232, 164, 0.74) !important;
       }
 
-      html[data-ag-annot-theme="mint"] [data-ag-annot-hover="1"] {
+      html[data-ag-annot-theme="mint"] [data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(79, 140, 124, 0.055) !important;
         box-shadow:
           0 0 0 5px rgba(79, 140, 124, 0.055),
           0 0 0 6.2px rgba(79, 140, 124, 0.30) !important;
       }
-      html[data-ag-annot-theme="mint"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
-      html[data-ag-annot-theme="mint"] [data-ag-annot-active="1"] {
+      html[data-ag-annot-theme="mint"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]),
+      html[data-ag-annot-theme="mint"] [data-ag-annot-active="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(79, 140, 124, 0.085) !important;
         box-shadow:
           0 0 0 5px rgba(79, 140, 124, 0.085),
           0 0 0 6.4px rgba(79, 140, 124, 0.54) !important;
       }
-      html[data-ag-annot-theme="mint"] [data-ag-annot-flash="1"] {
+      html[data-ag-annot-theme="mint"] [data-ag-annot-flash="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(79, 140, 124, 0.15) !important;
         box-shadow:
           0 0 0 6px rgba(79, 140, 124, 0.15),
           0 0 0 8px rgba(79, 140, 124, 0.68) !important;
       }
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-hover="1"] {
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(126, 197, 169, 0.075) !important;
         box-shadow:
           0 0 0 5px rgba(126, 197, 169, 0.075),
           0 0 0 6.2px rgba(126, 197, 169, 0.32) !important;
       }
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-active="1"] {
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]),
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-active="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(126, 197, 169, 0.115) !important;
         box-shadow:
           0 0 0 5px rgba(126, 197, 169, 0.115),
           0 0 0 6.4px rgba(126, 197, 169, 0.60) !important;
       }
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-flash="1"] {
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-flash="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(126, 197, 169, 0.18) !important;
         box-shadow:
           0 0 0 6px rgba(126, 197, 169, 0.18),
           0 0 0 8px rgba(126, 197, 169, 0.74) !important;
       }
 
-      html[data-ag-annot-theme="sky"] [data-ag-annot-hover="1"] {
+      html[data-ag-annot-theme="sky"] [data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(43, 120, 169, 0.055) !important;
         box-shadow:
           0 0 0 5px rgba(43, 120, 169, 0.055),
           0 0 0 6.2px rgba(43, 120, 169, 0.30) !important;
       }
-      html[data-ag-annot-theme="sky"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
-      html[data-ag-annot-theme="sky"] [data-ag-annot-active="1"] {
+      html[data-ag-annot-theme="sky"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]),
+      html[data-ag-annot-theme="sky"] [data-ag-annot-active="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(43, 120, 169, 0.085) !important;
         box-shadow:
           0 0 0 5px rgba(43, 120, 169, 0.085),
           0 0 0 6.4px rgba(43, 120, 169, 0.54) !important;
       }
-      html[data-ag-annot-theme="sky"] [data-ag-annot-flash="1"] {
+      html[data-ag-annot-theme="sky"] [data-ag-annot-flash="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(43, 120, 169, 0.15) !important;
         box-shadow:
           0 0 0 6px rgba(43, 120, 169, 0.15),
           0 0 0 8px rgba(43, 120, 169, 0.68) !important;
       }
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-hover="1"] {
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(127, 181, 216, 0.075) !important;
         box-shadow:
           0 0 0 5px rgba(127, 181, 216, 0.075),
           0 0 0 6.2px rgba(127, 181, 216, 0.32) !important;
       }
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-active="1"] {
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"]:not([data-ag-annot-composite="1"]),
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-active="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(127, 181, 216, 0.115) !important;
         box-shadow:
           0 0 0 5px rgba(127, 181, 216, 0.115),
           0 0 0 6.4px rgba(127, 181, 216, 0.60) !important;
       }
-      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-flash="1"] {
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-flash="1"]:not([data-ag-annot-composite="1"]) {
         background-color: rgba(127, 181, 216, 0.18) !important;
         box-shadow:
           0 0 0 6px rgba(127, 181, 216, 0.18),
@@ -2735,6 +2938,168 @@ export function createDesktopAnnotatorController({
       .ov-root.is-dark[data-theme="sky"] .ord-pill { background: #7FB5D8; color: #13242E; }
       .ov-root[data-theme="sky"] .memo-comment { color: #1C3A4E; }
       .ov-root.is-dark[data-theme="sky"] .memo-comment { color: #FAF5E8; }
+      .composite-hl {
+        position: fixed;
+        z-index: 2147483632;
+        pointer-events: none;
+        display: none;
+        border-radius: 6px;
+        transition: background-color 0.16s ease, box-shadow 0.16s ease;
+      }
+      .composite-hl.is-open { display: block; }
+      .composite-hl-hover {
+        background-color: rgba(10, 122, 255, 0.055);
+        box-shadow:
+          0 0 0 5px rgba(10, 122, 255, 0.055),
+          0 0 0 6.2px rgba(10, 122, 255, 0.30);
+      }
+      .composite-hl-hover.is-marked,
+      .composite-hl-active {
+        background-color: rgba(10, 122, 255, 0.085);
+        box-shadow:
+          0 0 0 5px rgba(10, 122, 255, 0.085),
+          0 0 0 6.4px rgba(10, 122, 255, 0.54);
+      }
+      .composite-hl-flash {
+        background-color: rgba(10, 122, 255, 0.15);
+        box-shadow:
+          0 0 0 6px rgba(10, 122, 255, 0.15),
+          0 0 0 8px rgba(10, 122, 255, 0.68);
+        transition: background-color 0.22s ease, box-shadow 0.22s ease;
+      }
+      .ov-root.is-dark .composite-hl-hover {
+        background-color: rgba(100, 210, 255, 0.075);
+        box-shadow:
+          0 0 0 5px rgba(100, 210, 255, 0.075),
+          0 0 0 6.2px rgba(100, 210, 255, 0.32);
+      }
+      .ov-root.is-dark .composite-hl-hover.is-marked,
+      .ov-root.is-dark .composite-hl-active {
+        background-color: rgba(100, 210, 255, 0.115);
+        box-shadow:
+          0 0 0 5px rgba(100, 210, 255, 0.115),
+          0 0 0 6.4px rgba(100, 210, 255, 0.60);
+      }
+      .ov-root.is-dark .composite-hl-flash {
+        background-color: rgba(100, 210, 255, 0.18);
+        box-shadow:
+          0 0 0 6px rgba(100, 210, 255, 0.18),
+          0 0 0 8px rgba(100, 210, 255, 0.74);
+      }
+      .ov-root[data-theme="apollo"] .composite-hl-hover {
+        background-color: rgba(45, 110, 150, 0.055);
+        box-shadow:
+          0 0 0 5px rgba(45, 110, 150, 0.055),
+          0 0 0 6.2px rgba(45, 110, 150, 0.30);
+      }
+      .ov-root[data-theme="apollo"] .composite-hl-hover.is-marked,
+      .ov-root[data-theme="apollo"] .composite-hl-active {
+        background-color: rgba(45, 110, 150, 0.085);
+        box-shadow:
+          0 0 0 5px rgba(45, 110, 150, 0.085),
+          0 0 0 6.4px rgba(45, 110, 150, 0.54);
+      }
+      .ov-root[data-theme="apollo"] .composite-hl-flash {
+        background-color: rgba(45, 110, 150, 0.15);
+        box-shadow:
+          0 0 0 6px rgba(45, 110, 150, 0.15),
+          0 0 0 8px rgba(45, 110, 150, 0.68);
+      }
+      .ov-root.is-dark[data-theme="apollo"] .composite-hl-hover {
+        background-color: rgba(108, 232, 164, 0.075);
+        box-shadow:
+          0 0 0 5px rgba(108, 232, 164, 0.075),
+          0 0 0 6.2px rgba(108, 232, 164, 0.32);
+      }
+      .ov-root.is-dark[data-theme="apollo"] .composite-hl-hover.is-marked,
+      .ov-root.is-dark[data-theme="apollo"] .composite-hl-active {
+        background-color: rgba(108, 232, 164, 0.115);
+        box-shadow:
+          0 0 0 5px rgba(108, 232, 164, 0.115),
+          0 0 0 6.4px rgba(108, 232, 164, 0.60);
+      }
+      .ov-root.is-dark[data-theme="apollo"] .composite-hl-flash {
+        background-color: rgba(108, 232, 164, 0.18);
+        box-shadow:
+          0 0 0 6px rgba(108, 232, 164, 0.18),
+          0 0 0 8px rgba(108, 232, 164, 0.74);
+      }
+      .ov-root[data-theme="mint"] .composite-hl-hover {
+        background-color: rgba(79, 140, 124, 0.055);
+        box-shadow:
+          0 0 0 5px rgba(79, 140, 124, 0.055),
+          0 0 0 6.2px rgba(79, 140, 124, 0.30);
+      }
+      .ov-root[data-theme="mint"] .composite-hl-hover.is-marked,
+      .ov-root[data-theme="mint"] .composite-hl-active {
+        background-color: rgba(79, 140, 124, 0.085);
+        box-shadow:
+          0 0 0 5px rgba(79, 140, 124, 0.085),
+          0 0 0 6.4px rgba(79, 140, 124, 0.54);
+      }
+      .ov-root[data-theme="mint"] .composite-hl-flash {
+        background-color: rgba(79, 140, 124, 0.15);
+        box-shadow:
+          0 0 0 6px rgba(79, 140, 124, 0.15),
+          0 0 0 8px rgba(79, 140, 124, 0.68);
+      }
+      .ov-root.is-dark[data-theme="mint"] .composite-hl-hover {
+        background-color: rgba(126, 197, 169, 0.075);
+        box-shadow:
+          0 0 0 5px rgba(126, 197, 169, 0.075),
+          0 0 0 6.2px rgba(126, 197, 169, 0.32);
+      }
+      .ov-root.is-dark[data-theme="mint"] .composite-hl-hover.is-marked,
+      .ov-root.is-dark[data-theme="mint"] .composite-hl-active {
+        background-color: rgba(126, 197, 169, 0.115);
+        box-shadow:
+          0 0 0 5px rgba(126, 197, 169, 0.115),
+          0 0 0 6.4px rgba(126, 197, 169, 0.60);
+      }
+      .ov-root.is-dark[data-theme="mint"] .composite-hl-flash {
+        background-color: rgba(126, 197, 169, 0.18);
+        box-shadow:
+          0 0 0 6px rgba(126, 197, 169, 0.18),
+          0 0 0 8px rgba(126, 197, 169, 0.74);
+      }
+      .ov-root[data-theme="sky"] .composite-hl-hover {
+        background-color: rgba(43, 120, 169, 0.055);
+        box-shadow:
+          0 0 0 5px rgba(43, 120, 169, 0.055),
+          0 0 0 6.2px rgba(43, 120, 169, 0.30);
+      }
+      .ov-root[data-theme="sky"] .composite-hl-hover.is-marked,
+      .ov-root[data-theme="sky"] .composite-hl-active {
+        background-color: rgba(43, 120, 169, 0.085);
+        box-shadow:
+          0 0 0 5px rgba(43, 120, 169, 0.085),
+          0 0 0 6.4px rgba(43, 120, 169, 0.54);
+      }
+      .ov-root[data-theme="sky"] .composite-hl-flash {
+        background-color: rgba(43, 120, 169, 0.15);
+        box-shadow:
+          0 0 0 6px rgba(43, 120, 169, 0.15),
+          0 0 0 8px rgba(43, 120, 169, 0.68);
+      }
+      .ov-root.is-dark[data-theme="sky"] .composite-hl-hover {
+        background-color: rgba(127, 181, 216, 0.075);
+        box-shadow:
+          0 0 0 5px rgba(127, 181, 216, 0.075),
+          0 0 0 6.2px rgba(127, 181, 216, 0.32);
+      }
+      .ov-root.is-dark[data-theme="sky"] .composite-hl-hover.is-marked,
+      .ov-root.is-dark[data-theme="sky"] .composite-hl-active {
+        background-color: rgba(127, 181, 216, 0.115);
+        box-shadow:
+          0 0 0 5px rgba(127, 181, 216, 0.115),
+          0 0 0 6.4px rgba(127, 181, 216, 0.60);
+      }
+      .ov-root.is-dark[data-theme="sky"] .composite-hl-flash {
+        background-color: rgba(127, 181, 216, 0.18);
+        box-shadow:
+          0 0 0 6px rgba(127, 181, 216, 0.18),
+          0 0 0 8px rgba(127, 181, 216, 0.74);
+      }
       .hover-btn, .sel-btn {
         position: fixed;
         z-index: 2147483634;
@@ -3398,6 +3763,7 @@ export function createDesktopAnnotatorController({
   function ensureHostInfrastructure() {
     if (!document.head || !document.body) return;
     if (!styleEl || !styleEl.isConnected) {
+      document.querySelectorAll?.(`[${SLOT_ATTR}="1"], [${BUBBLE_VIEW_ATTR}="1"], [${INLINE_SEND_ATTR}="1"]`)?.forEach((n) => n.remove?.());
       document.querySelectorAll(`[${STYLE_ATTR}="1"]`).forEach((n) => n.remove());
       styleEl = document.createElement('style');
       styleEl.setAttribute('data-ag-zh-ui', '1');
@@ -3415,6 +3781,9 @@ export function createDesktopAnnotatorController({
       overlayShadow.innerHTML = `
         <style>${buildOverlayStyles()}</style>
         <div class="ov-root">
+          <div class="composite-hl composite-hl-hover" aria-hidden="true"></div>
+          <div class="composite-hl composite-hl-active" aria-hidden="true"></div>
+          <div class="composite-hl composite-hl-flash" aria-hidden="true"></div>
           <button type="button" class="hover-btn" data-action="hover-add"></button>
           <button type="button" class="sel-btn" data-action="sel-add"></button>
           <div class="dock-wrap">
@@ -3485,6 +3854,46 @@ export function createDesktopAnnotatorController({
     }
   }
 
+  function syncCompositeHighlight(kind, blockEl) {
+    const hlEl = overlayShadow?.querySelector?.(`.composite-hl-${kind}`);
+    if (!hlEl) return;
+    if (!enabled || !blockEl || !blockEl.isConnected || !elToBlockMeta.get(blockEl)?.isComposite) {
+      hlEl.classList?.remove?.('is-open');
+      if (kind === 'hover') hlEl.classList?.remove?.('is-marked');
+      return;
+    }
+    const rect = getBlockOwnRect(blockEl);
+    if (!rect || rect.width < 4 || rect.height < 4) {
+      hlEl.classList?.remove?.('is-open');
+      if (kind === 'hover') hlEl.classList?.remove?.('is-marked');
+      return;
+    }
+    const paneRect = getChatPaneRect();
+    const left = Math.max(paneRect.left + 2, rect.left);
+    const right = Math.min(paneRect.right - 2, rect.right);
+    const top = Math.max(paneRect.top + 2, rect.top);
+    const bottom = Math.min(paneRect.bottom - 2, rect.bottom);
+    if (right - left < 4 || bottom - top < 4) {
+      hlEl.classList?.remove?.('is-open');
+      if (kind === 'hover') hlEl.classList?.remove?.('is-marked');
+      return;
+    }
+    hlEl.style.left = `${Math.round(left)}px`;
+    hlEl.style.top = `${Math.round(top)}px`;
+    hlEl.style.width = `${Math.round(right - left)}px`;
+    hlEl.style.height = `${Math.round(bottom - top)}px`;
+    if (kind === 'hover') {
+      hlEl.classList?.toggle?.('is-marked', blockEl.getAttribute?.('data-ag-annot-marked') === '1');
+    }
+    hlEl.classList?.add?.('is-open');
+  }
+
+  function syncAllCompositeHighlights() {
+    syncCompositeHighlight('hover', hoveredBlockEl);
+    syncCompositeHighlight('active', activeBlockEl);
+    syncCompositeHighlight('flash', flashingBlockEl);
+  }
+
   function clearHoveredBlock() {
     if (hoverLeaveTimer) {
       clearTimeout(hoverLeaveTimer);
@@ -3497,6 +3906,7 @@ export function createDesktopAnnotatorController({
       hoveredBlockEl = null;
     }
     lastHoverBtnRect = null;
+    syncCompositeHighlight('hover', null);
     const hoverBtn = overlayShadow?.querySelector('.hover-btn');
     if (hoverBtn) hoverBtn.classList.remove('is-open');
   }
@@ -3515,12 +3925,13 @@ export function createDesktopAnnotatorController({
     hoveredBlockEl = blockEl;
     hoveredBlockEl.setAttribute('data-ag-annot-hover', '1');
     positionHoverButtonForBlock(hoveredBlockEl);
+    syncCompositeHighlight('hover', hoveredBlockEl);
   }
 
   function isPointInHoverCorridor(x, y) {
     if (!hoveredBlockEl || !hoveredBlockEl.isConnected || !lastHoverBtnRect) return false;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
-    const r = hoveredBlockEl.getBoundingClientRect?.();
+    const r = getBlockOwnRect(hoveredBlockEl);
     if (!r) return false;
     if (
       x >= lastHoverBtnRect.left - 16 &&
@@ -3707,11 +4118,13 @@ export function createDesktopAnnotatorController({
   function positionHoverButtonForBlock(blockEl) {
     const hoverBtn = overlayShadow?.querySelector('.hover-btn');
     if (!hoverBtn || !blockEl || !blockEl.isConnected) return;
-    const rect = blockEl.getBoundingClientRect();
+    const rect = getBlockOwnRect(blockEl);
+    if (!rect) return;
     const paneRect = getChatPaneRect();
     if (rect.width < 20 || rect.height < 8 || rect.bottom < 0 || rect.top > window.innerHeight) {
       hoverBtn.classList.remove('is-open');
       lastHoverBtnRect = null;
+      if (blockEl === hoveredBlockEl) syncCompositeHighlight('hover', null);
       return;
     }
     hoverBtn.textContent = lang === 'zh' ? '＋ 批注' : '+ Note';
@@ -3746,6 +4159,7 @@ export function createDesktopAnnotatorController({
       right: left + btnW,
       bottom: top + btnH,
     };
+    if (blockEl === hoveredBlockEl) syncCompositeHighlight('hover', blockEl);
   }
 
   function hideSelButton() {
@@ -4528,6 +4942,8 @@ export function createDesktopAnnotatorController({
   }
 
   function clearActiveBlockHighlight() {
+    activeBlockEl = null;
+    syncCompositeHighlight('active', null);
     if (typeof document === 'undefined' || !document.querySelectorAll) return;
     document.querySelectorAll('[data-ag-annot-active="1"]').forEach((el) => {
       el.removeAttribute('data-ag-annot-active');
@@ -4562,7 +4978,8 @@ export function createDesktopAnnotatorController({
     // 为当前对话区右侧留出专属批注栏空间，做到正文完全不被遮挡，同时严守对话区右边界绝不被右侧浏览器面板遮住
     applyPaneReserve(paneEl, reservePx);
 
-    const rect = blockEl.getBoundingClientRect();
+    const rect = getBlockOwnRect(blockEl);
+    if (!rect) return;
     const popH = editorHost.getBoundingClientRect?.().height || 290;
     const left = Math.max(paneRect.left + 8, Math.round(paneRect.right - panelW - 10));
     const minTop = Math.max(56, Math.round(paneRect.top + 10));
@@ -4573,6 +4990,7 @@ export function createDesktopAnnotatorController({
     editorHost.style.left = `${left}px`;
     editorHost.style.right = 'auto';
     editorHost.style.top = `${top}px`;
+    syncCompositeHighlight('active', blockEl);
     positionDockAboveComposer();
   }
 
@@ -4811,7 +5229,9 @@ export function createDesktopAnnotatorController({
     clearActiveBlockHighlight();
     const blockEl = blockKeyToEl.get(note.blockKey);
     if (blockEl && blockEl.isConnected) {
+      activeBlockEl = blockEl;
       blockEl.setAttribute('data-ag-annot-active', '1');
+      syncCompositeHighlight('active', blockEl);
     }
 
     const isDark = typeof detectDarkTheme === 'function' ? Boolean(detectDarkTheme()) : false;
@@ -5210,6 +5630,21 @@ export function createDesktopAnnotatorController({
 
   function attachSlotAfterBlock(blockEl, slotHost) {
     if (!blockEl || !blockEl.isConnected) return false;
+    if (isCompositeContainerBlock(blockEl)) {
+      const firstSub = findFirstNestedSubBlockChild(blockEl);
+      if (firstSub) {
+        if (slotHost.parentElement !== blockEl || slotHost.nextSibling !== firstSub) {
+          if (typeof blockEl.insertBefore === 'function') {
+            blockEl.insertBefore(slotHost, firstSub);
+          } else if (typeof firstSub.before === 'function') {
+            firstSub.before(slotHost);
+          } else if (slotHost.parentElement !== blockEl) {
+            blockEl.appendChild(slotHost);
+          }
+        }
+        return true;
+      }
+    }
     const tag = blockEl.tagName;
     if (tag === 'LI') {
       if (slotHost.parentElement !== blockEl) blockEl.appendChild(slotHost);
@@ -5278,6 +5713,7 @@ export function createDesktopAnnotatorController({
         el.setAttribute('data-ag-annot-marked', '1');
       }
     }
+    syncAllCompositeHighlights();
 
     for (const [k, host] of Array.from(blockSlots.entries())) {
       if (!grouped.has(k) || !blockKeyToEl.has(k)) {
@@ -6014,13 +6450,43 @@ export function createDesktopAnnotatorController({
     scanResponseBlocks();
     const el = blockKeyToEl.get(blockKey);
     if (!el || !el.isConnected) return false;
+    const isComposite = Boolean(elToBlockMeta.get(el)?.isComposite);
     try {
-      el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      if (isComposite) {
+        const firstSub = findFirstNestedSubBlockChild(el);
+        const kids = el.children || [];
+        let ownEl = null;
+        for (let i = 0; i < kids.length; i += 1) {
+          const child = kids[i];
+          if (firstSub && child === firstSub) break;
+          if (!child || child.nodeType !== 1) continue;
+          const tag = String(child.tagName || '').toUpperCase();
+          if (
+            tag === 'STYLE' ||
+            tag === 'SCRIPT' ||
+            child.getAttribute?.(SLOT_ATTR) === '1' ||
+            child.getAttribute?.('data-ag-zh-ui') === '1' ||
+            COMPOSITE_EXCLUDED_CHILD_TAGS.has(tag)
+          ) {
+            continue;
+          }
+          ownEl = child;
+          break;
+        }
+        if (ownEl) ownEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        else el.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      } else {
+        el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      }
     } catch {}
+    flashingBlockEl = el;
     el.setAttribute('data-ag-annot-flash', '1');
+    syncCompositeHighlight('flash', el);
     if (flashTimer) clearTimeout(flashTimer);
     flashTimer = setTimeout(() => {
       flashTimer = null;
+      if (flashingBlockEl === el) flashingBlockEl = null;
+      syncCompositeHighlight('flash', null);
       try {
         el.removeAttribute('data-ag-annot-flash');
       } catch {}
@@ -6462,7 +6928,9 @@ export function createDesktopAnnotatorController({
     const target = e.target;
     if (target?.closest?.('[data-ag-zh-ui="1"]')) return;
 
-    const blockEl = findAnnotatableBlockFromTarget(target);
+    const blockEl = findAnnotatableBlockFromTarget(target, e.clientX, e.clientY, {
+      allowNearestFallback: false,
+    });
     if (blockEl === hoveredBlockEl) {
       if (blockEl) {
         if (hoverLeaveTimer) {
@@ -6505,7 +6973,9 @@ export function createDesktopAnnotatorController({
         hideSelButton();
         return;
       }
-      const blockEl = findAnnotatableBlockFromTarget(sel.anchorNode);
+      const blockEl = findAnnotatableBlockFromTarget(sel.anchorNode, undefined, undefined, {
+        allowNearestFallback: false,
+      });
       if (!blockEl) {
         hideSelButton();
         return;
@@ -6594,7 +7064,9 @@ export function createDesktopAnnotatorController({
     if (hasActiveTextSelection()) return;
     if (target?.closest?.(INTERACTIVE_CLICK_SELECTOR)) return;
 
-    const blockEl = findAnnotatableBlockFromTarget(target, e.clientX, e.clientY);
+    const blockEl = findAnnotatableBlockFromTarget(target, e.clientX, e.clientY, {
+      allowNearestFallback: true,
+    });
     if (!blockEl) return;
 
     if (editingId) {
@@ -6748,6 +7220,7 @@ export function createDesktopAnnotatorController({
     if (!enabled) return;
     if (hoveredBlockEl) positionHoverButtonForBlock(hoveredBlockEl);
     if (editingId) positionEditorPopover();
+    syncAllCompositeHighlights();
     positionDockAboveComposer();
   }
 
@@ -7001,13 +7474,14 @@ export function createDesktopAnnotatorController({
     try {
       document
         .querySelectorAll(
-          '[data-ag-annot-marked="1"], [data-ag-annot-hover="1"], [data-ag-annot-active="1"], [data-ag-annot-flash="1"]'
+          '[data-ag-annot-marked="1"], [data-ag-annot-hover="1"], [data-ag-annot-active="1"], [data-ag-annot-flash="1"], [data-ag-annot-composite="1"]'
         )
         .forEach((el) => {
           el.removeAttribute('data-ag-annot-marked');
           el.removeAttribute('data-ag-annot-hover');
           el.removeAttribute('data-ag-annot-active');
           el.removeAttribute('data-ag-annot-flash');
+          el.removeAttribute(COMPOSITE_ATTR);
         });
       document.documentElement?.removeAttribute('data-ag-annot-dark');
       document.documentElement?.removeAttribute?.(THEME_ROOT_ATTR);
@@ -7015,6 +7489,8 @@ export function createDesktopAnnotatorController({
       overlayHost?.remove();
       editorHost?.remove();
     } catch {}
+    activeBlockEl = null;
+    flashingBlockEl = null;
     styleEl = null;
     overlayHost = null;
     overlayShadow = null;

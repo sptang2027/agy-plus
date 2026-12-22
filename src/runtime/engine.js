@@ -209,6 +209,7 @@
     docked: 'agZhToggleDocked',
     dockOrder: 'agZhDockOrder',
     uiTheme: 'agZhUiThemeV1',
+    toggleTheme: 'agZhToggleThemeV1',
   };
 
   const DEFAULT_DOCK_ORDER = ['nav', 'toggle', 'hud'];
@@ -237,7 +238,73 @@
     return out;
   }
 
+  const OWN_UI_ATTR = 'data-ag-plus-own';
+  const EXTERNAL_PLUGIN_ATTRS = [
+    'data-agent-finder-ui',
+    'data-ag-nav-trigger',
+    'data-ag-nav-rail',
+    'data-ag-nav-modal',
+    'data-ag-nav-menu',
+    'data-ag-nav-preview',
+  ];
+  const EXTERNAL_PLUGIN_CLOSEST_SELECTOR = EXTERNAL_PLUGIN_ATTRS.map((a) => `[${a}]`).join(', ');
+  const OWN_LEGACY_MODULE_ATTRS = [
+    'data-ag-hud-host',
+    'data-ag-hud-overlay',
+    'data-ag-annot-style',
+    'data-ag-annot-overlay',
+    'data-ag-annot-editor',
+    'data-ag-annot-slot',
+    'data-ag-annot-bubble-view',
+    'data-ag-annot-inline-send',
+  ];
+
+  function hasAnyAttr(node, attrList) {
+    for (const attr of attrList) {
+      if (node.hasAttribute?.(attr)) return true;
+      const val = node.getAttribute?.(attr);
+      if (val !== null && val !== undefined) return true;
+    }
+    return false;
+  }
+
+  function isForeignPluginNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.getAttribute?.(OWN_UI_ATTR) === '1') return false;
+    if (hasAnyAttr(node, OWN_LEGACY_MODULE_ATTRS)) return false;
+    if (hasAnyAttr(node, EXTERNAL_PLUGIN_ATTRS)) return true;
+    if (node.closest?.(EXTERNAL_PLUGIN_CLOSEST_SELECTOR)) return true;
+    try {
+      const attrs = node.attributes;
+      if (attrs && typeof attrs[Symbol.iterator] === 'function') {
+        for (const a of attrs) {
+          const name = String(a?.name || '');
+          if (
+            name.startsWith('data-ag-nav-') ||
+            (name !== 'data-ag-zh-ui' && /^data-[a-z0-9-]+-ui$/.test(name))
+          ) {
+            return true;
+          }
+        }
+      }
+    } catch {}
+    return false;
+  }
+
+  function removeOwnResidualToggleUi() {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    document.querySelectorAll(`[data-ag-zh-ui="1"], [${OWN_UI_ATTR}="1"]`).forEach((n) => {
+      if (n.getAttribute?.(OWN_UI_ATTR) === '1') {
+        n.remove?.();
+        return;
+      }
+      if (isForeignPluginNode(n)) return;
+      n.remove?.();
+    });
+  }
+
   const UI_THEMES = ['mix', 'apollo', 'mint', 'sky', 'glass'];
+  const COMPONENT_THEMES = ['apollo', 'mint', 'sky', 'glass'];
   const UI_THEME_LABELS = {
     mix: '复古混搭',
     apollo: '阿波罗',
@@ -245,9 +312,27 @@
     sky: '晴空机柜',
     glass: '液态玻璃',
   };
+  const UI_THEME_SHORT_LABELS = {
+    mix: '混搭',
+    apollo: '阿波罗',
+    mint: '薄荷',
+    sky: '晴空',
+    glass: '玻璃',
+  };
+  function getThemeDotBackground(themeId, isDark) {
+    if (themeId === 'mix') return 'linear-gradient(135deg, #2D6E96 50%, #DD4F22 50%)';
+    if (themeId === 'apollo') return isDark ? '#6CE8A4' : '#2D6E96';
+    if (themeId === 'mint') return isDark ? '#7EC5A9' : '#4F8C7C';
+    if (themeId === 'sky') return isDark ? '#F06449' : '#DD4F22';
+    return isDark ? '#64D2FF' : '#0A7AFF';
+  }
 
   function normalizeUiTheme(raw) {
     return UI_THEMES.includes(raw) ? raw : 'mix';
+  }
+
+  function normalizeComponentTheme(raw, fallback = 'apollo') {
+    return COMPONENT_THEMES.includes(raw) ? raw : fallback;
   }
 
   function loadPref(key) {
@@ -278,6 +363,18 @@
   let toggleDocked = loadPref(STORAGE_KEYS.docked) === '1';
   let dockOrder = normalizeDockOrder(loadPref(STORAGE_KEYS.dockOrder));
   let uiTheme = normalizeUiTheme(loadPref(STORAGE_KEYS.uiTheme));
+  let toggleTheme = (() => {
+    const saved = loadPref(STORAGE_KEYS.toggleTheme);
+    if (saved) return normalizeComponentTheme(saved, 'apollo');
+    const migrated = uiTheme === 'mix' ? 'apollo' : normalizeComponentTheme(uiTheme, 'apollo');
+    savePref(STORAGE_KEYS.toggleTheme, migrated);
+    return migrated;
+  })();
+  let panelTheme = (() => {
+    const saved = loadPref(STORAGE_KEYS.uiTheme);
+    if (saved && saved !== 'mix') return normalizeComponentTheme(saved, 'sky');
+    return 'sky';
+  })();
   let isCurrentlyDockedInDom = false;
   let dockAnimTimer = null;
   const activeFlipTimers = new Set();
@@ -891,6 +988,7 @@
     if (!document.body || typeof document.createElement !== 'function') return null;
     const el = document.createElement('div');
     el.setAttribute('data-ag-zh-ui', '1');
+    el.setAttribute(OWN_UI_ATTR, '1');
     el.setAttribute('translate', 'no');
     Object.assign(el.style, {
       position: 'fixed',
@@ -909,7 +1007,7 @@
 
   function getDockIndicatorColor() {
     const isDark = detectDarkTheme();
-    const resolved = uiTheme === 'mix' ? 'apollo' : uiTheme;
+    const resolved = toggleTheme;
     if (resolved === 'mint') return isDark ? '#7EC5A9' : '#4F8C7C';
     if (resolved === 'sky') return isDark ? '#7FB5D8' : '#2B78A9';
     if (resolved === 'glass') return isDark ? '#64D2FF' : '#0A7AFF';
@@ -1368,6 +1466,34 @@
     isCurrentlyDockedInDom = false;
   }
 
+  let boundHudMenuEl = null;
+  let removeHudMenuListener = null;
+
+  function bindHudContextMenu(hudEl) {
+    if (!hudEl || typeof hudEl.addEventListener !== 'function') return;
+    if (boundHudMenuEl === hudEl && hudEl.__agHudMenuBound) return;
+    if (removeHudMenuListener) {
+      try {
+        removeHudMenuListener();
+      } catch {}
+      removeHudMenuListener = null;
+      boundHudMenuEl = null;
+    }
+    hudEl.__agHudMenuBound = true;
+    const onHudContextMenu = (e) => {
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      if (hudThemeMenuEl && hudThemeMenuEl.style.display === 'block') closeHudThemeMenu();
+      else openHudThemeMenu(hudEl);
+    };
+    hudEl.addEventListener('contextmenu', onHudContextMenu);
+    boundHudMenuEl = hudEl;
+    removeHudMenuListener = () => {
+      hudEl.removeEventListener('contextmenu', onHudContextMenu);
+      hudEl.__agHudMenuBound = false;
+    };
+  }
+
   function syncDockOrder(animateToggle = false, restoreFloatingPos = true) {
     const container = resolveDockContainer();
     if (toggleBtn) {
@@ -1407,7 +1533,10 @@
     }
 
     if (dockedMap.nav) bindDockedHorizontalDrag('nav', dockedMap.nav);
-    if (dockedMap.hud) bindDockedHorizontalDrag('hud', dockedMap.hud);
+    if (dockedMap.hud) {
+      bindDockedHorizontalDrag('hud', dockedMap.hud);
+      bindHudContextMenu(dockedMap.hud);
+    }
   }
 
   function syncToggleDockState(animate = false) {
@@ -1442,18 +1571,46 @@
     syncDockOrder(false);
   }
 
+  function setToggleTheme(next, persist = true) {
+    toggleTheme = normalizeComponentTheme(next, 'apollo');
+    if (persist) savePref(STORAGE_KEYS.toggleTheme, toggleTheme);
+    updateToggleVisual();
+  }
+
+  function setPanelTheme(next, persist = true) {
+    panelTheme = normalizeComponentTheme(next, 'sky');
+    uiTheme = panelTheme;
+    if (persist) {
+      if (!loadPref(STORAGE_KEYS.toggleTheme)) {
+        savePref(STORAGE_KEYS.toggleTheme, toggleTheme);
+      }
+      savePref(STORAGE_KEYS.uiTheme, panelTheme);
+    }
+    desktopHud?.setUiTheme?.(panelTheme);
+    desktopAnnotator?.setUiTheme?.(panelTheme);
+    updateHudThemeMenuVisual();
+  }
+
   function setUiTheme(next, persist = true) {
     uiTheme = normalizeUiTheme(next);
-    if (persist) savePref(STORAGE_KEYS.uiTheme, uiTheme);
-    desktopHud?.setUiTheme?.(uiTheme);
-    desktopAnnotator?.setUiTheme?.(uiTheme);
+    toggleTheme = uiTheme === 'mix' ? 'apollo' : normalizeComponentTheme(uiTheme, 'apollo');
+    panelTheme = uiTheme === 'mix' ? 'sky' : normalizeComponentTheme(uiTheme, 'sky');
+    if (persist) {
+      savePref(STORAGE_KEYS.uiTheme, uiTheme);
+      savePref(STORAGE_KEYS.toggleTheme, toggleTheme);
+    }
+    desktopHud?.setUiTheme?.(panelTheme);
+    desktopAnnotator?.setUiTheme?.(panelTheme);
     updateToggleVisual();
+    updateHudThemeMenuVisual();
   }
 
   window.__agZhSetLang = setLang;
   window.__agZhSetDocked = (next) => setToggleDocked(next, true, true);
   window.__agZhSetDockOrder = (next) => setDockOrder(next, true);
-  window.__agZhSetUiTheme = (next) => setUiTheme(next);
+  window.__agZhSetToggleTheme = (next) => setToggleTheme(next, true);
+  window.__agZhSetPanelTheme = (next) => setPanelTheme(next, true);
+  window.__agZhSetUiTheme = (next) => setUiTheme(next, true);
   window.__agZhGetState = () => ({
     lang: currentLang,
     keepEnglishLabels,
@@ -1462,6 +1619,8 @@
     toggleDocked,
     dockOrder: [...dockOrder],
     uiTheme,
+    toggleTheme,
+    panelTheme,
     isCurrentlyDockedInDom,
     fingerprint: FINGERPRINT,
   });
@@ -1472,6 +1631,7 @@
   let zhSegEl = null;
   let enSegEl = null;
   let menuEl = null;
+  let hudThemeMenuEl = null;
   let switchTrackEl = null;
   let switchKnobEl = null;
   let hudSwitchTrackEl = null;
@@ -1867,7 +2027,7 @@
     if (!toggleBtn) return;
     const isZh = currentLang === 'zh';
     const isDark = detectDarkTheme();
-    const theme = getAppleGlassTheme(isZh, isDark);
+    const theme = getAppleGlassTheme(isZh, isDark, toggleTheme);
 
     toggleBtn.title = isZh
       ? '中文模式（单击平滑切换原版英文｜右键或双击打开设置｜按住拖动）'
@@ -1935,10 +2095,227 @@
 
       const themeBadge = menuEl.querySelector('[data-ag-opt="ui-theme-label"]');
       if (themeBadge) {
-        themeBadge.textContent = `${UI_THEME_LABELS[uiTheme] || UI_THEME_LABELS.mix} ↻`;
+        themeBadge.textContent = `${UI_THEME_LABELS[toggleTheme] || UI_THEME_LABELS.apollo} ↻`;
         themeBadge.style.color = theme.menuSubText;
       }
+
+      const choiceBtns = menuEl.querySelectorAll('[data-ag-theme-choice]');
+      for (const cBtn of choiceBtns) {
+        const tid = cBtn.getAttribute('data-ag-theme-choice');
+        const active = tid === toggleTheme;
+        cBtn.style.borderColor = active ? theme.switchOn : isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.12)';
+        cBtn.style.background = active
+          ? isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)'
+          : 'transparent';
+        cBtn.style.color = theme.menuText;
+        cBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        const dot = cBtn.querySelector?.('[data-ag-theme-dot="1"]');
+        if (dot) dot.style.background = getThemeDotBackground(tid, isDark);
+      }
     }
+  }
+
+  function updateHudThemeMenuVisual() {
+    if (!hudThemeMenuEl) return;
+    const isZh = currentLang === 'zh';
+    const isDark = detectDarkTheme();
+    const theme = getAppleGlassTheme(isZh, isDark, panelTheme);
+    hudThemeMenuEl.style.background = theme.menuBg;
+    hudThemeMenuEl.style.borderColor = theme.menuBorder;
+    hudThemeMenuEl.style.boxShadow = theme.menuShadow;
+    hudThemeMenuEl.style.color = theme.menuText;
+    hudThemeMenuEl.__agHoverBg = theme.menuHover;
+
+    const rows = hudThemeMenuEl.querySelectorAll('[data-ag-menu-row="1"]');
+    for (const r of rows) r.style.color = theme.menuText;
+
+    const badge = hudThemeMenuEl.querySelector('[data-ag-opt="panel-theme-label"]');
+    if (badge) {
+      badge.textContent = `${UI_THEME_LABELS[panelTheme] || UI_THEME_LABELS.sky} ↻`;
+      badge.style.color = theme.menuSubText;
+    }
+
+    const choiceBtns = hudThemeMenuEl.querySelectorAll('[data-ag-panel-theme-choice]');
+    for (const cBtn of choiceBtns) {
+      const tid = cBtn.getAttribute('data-ag-panel-theme-choice');
+      const active = tid === panelTheme;
+      cBtn.style.borderColor = active ? theme.switchOn : isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.12)';
+      cBtn.style.background = active
+        ? isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)'
+        : 'transparent';
+      cBtn.style.color = theme.menuText;
+      cBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      const dot = cBtn.querySelector?.('[data-ag-theme-dot="1"]');
+      if (dot) dot.style.background = getThemeDotBackground(tid, isDark);
+    }
+  }
+
+  function closeHudThemeMenu() {
+    if (hudThemeMenuEl) {
+      hudThemeMenuEl.style.opacity = '0';
+      hudThemeMenuEl.style.transform = 'translateY(4px) scale(0.97)';
+      hudThemeMenuEl.style.pointerEvents = 'none';
+      hudThemeMenuEl.style.display = 'none';
+    }
+  }
+
+  function ensureHudThemeMenu() {
+    if (hudThemeMenuEl && hudThemeMenuEl.isConnected !== false) return hudThemeMenuEl;
+    if (!document.body || typeof document.createElement !== 'function') return null;
+    const menu = document.createElement('div');
+    menu.setAttribute('data-ag-zh-ui', '1');
+    menu.setAttribute(OWN_UI_ATTR, '1');
+    menu.setAttribute('data-ag-hud-theme-menu', '1');
+    menu.setAttribute('translate', 'no');
+    Object.assign(menu.style, {
+      position: 'fixed',
+      display: 'none',
+      width: '220px',
+      padding: '5px',
+      borderRadius: '14px',
+      border: '1px solid rgba(134, 142, 154, 0.32)',
+      backdropFilter: 'blur(12px) saturate(190%) brightness(1.02)',
+      WebkitBackdropFilter: 'blur(12px) saturate(190%) brightness(1.02)',
+      zIndex: '2147483641',
+      fontSize: '12.5px',
+      opacity: '0',
+      transform: 'translateY(4px) scale(0.97)',
+      transition: 'opacity 0.16s ease, transform 0.2s cubic-bezier(0.32, 0.72, 0, 1)',
+      fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif',
+      boxSizing: 'border-box',
+    });
+
+    const titleRow = document.createElement('button');
+    titleRow.type = 'button';
+    titleRow.setAttribute('data-ag-zh-ui', '1');
+    titleRow.setAttribute('data-ag-menu-row', '1');
+    titleRow.setAttribute('data-ag-opt', 'panel-theme');
+    Object.assign(titleRow.style, {
+      width: '100%',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '8px',
+      padding: '7px 10px',
+      border: 'none',
+      borderRadius: '9px',
+      background: 'transparent',
+      cursor: 'pointer',
+      fontSize: '12.5px',
+      fontWeight: '450',
+      userSelect: 'none',
+      transition: 'background 0.14s ease',
+    });
+    const titleLbl = document.createElement('span');
+    titleLbl.textContent = '额度与批注外观';
+    const titleBadge = document.createElement('span');
+    titleBadge.setAttribute('data-ag-zh-ui', '1');
+    titleBadge.setAttribute('data-ag-opt', 'panel-theme-label');
+    Object.assign(titleBadge.style, {
+      fontSize: '11.5px',
+      fontWeight: '500',
+      whiteSpace: 'nowrap',
+    });
+    titleRow.appendChild(titleLbl);
+    titleRow.appendChild(titleBadge);
+    titleRow.addEventListener('mouseenter', () => {
+      titleRow.style.background = menu.__agHoverBg || 'rgba(15, 23, 42, 0.055)';
+    });
+    titleRow.addEventListener('mouseleave', () => {
+      titleRow.style.background = 'transparent';
+    });
+    titleRow.addEventListener('click', (e) => {
+      e?.stopPropagation?.();
+      const idx = COMPONENT_THEMES.indexOf(panelTheme);
+      const next = COMPONENT_THEMES[(idx + 1) % COMPONENT_THEMES.length];
+      setPanelTheme(next, true);
+    });
+
+    const paletteRow = document.createElement('div');
+    paletteRow.setAttribute('data-ag-zh-ui', '1');
+    paletteRow.setAttribute('data-ag-opt', 'panel-theme-palette');
+    Object.assign(paletteRow.style, {
+      display: 'grid',
+      gridTemplateColumns: 'repeat(4, 1fr)',
+      gap: '4px',
+      padding: '2px 6px 6px',
+      boxSizing: 'border-box',
+    });
+    for (const themeId of COMPONENT_THEMES) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.setAttribute('data-ag-zh-ui', '1');
+      chip.setAttribute('data-ag-panel-theme-choice', themeId);
+      chip.setAttribute('title', UI_THEME_LABELS[themeId] || themeId);
+      chip.setAttribute('aria-pressed', themeId === panelTheme ? 'true' : 'false');
+      Object.assign(chip.style, {
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: '3px',
+        padding: '5px 2px',
+        border: '1px solid rgba(15,23,42,0.12)',
+        borderRadius: '8px',
+        background: 'transparent',
+        cursor: 'pointer',
+        fontSize: '10px',
+        fontWeight: '500',
+        lineHeight: '1.1',
+        userSelect: 'none',
+        transition: 'border-color 0.14s ease, background 0.14s ease',
+      });
+      const dot = document.createElement('span');
+      dot.setAttribute('data-ag-zh-ui', '1');
+      dot.setAttribute('data-ag-theme-dot', '1');
+      Object.assign(dot.style, {
+        width: '10px',
+        height: '10px',
+        borderRadius: '9999px',
+        background: getThemeDotBackground(themeId, false),
+        boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.14)',
+        flexShrink: '0',
+      });
+      const txt = document.createElement('span');
+      txt.setAttribute('data-ag-zh-ui', '1');
+      txt.textContent = UI_THEME_SHORT_LABELS[themeId] || themeId;
+      chip.appendChild(dot);
+      chip.appendChild(txt);
+      chip.addEventListener('click', (e) => {
+        e?.stopPropagation?.();
+        setPanelTheme(themeId, true);
+      });
+      paletteRow.appendChild(chip);
+    }
+
+    menu.appendChild(titleRow);
+    menu.appendChild(paletteRow);
+    document.body.appendChild(menu);
+    hudThemeMenuEl = menu;
+    updateHudThemeMenuVisual();
+    return menu;
+  }
+
+  function openHudThemeMenu(anchorEl) {
+    closeMenu();
+    const menu = ensureHudThemeMenu();
+    const anchor = anchorEl && anchorEl.isConnected !== false ? anchorEl : desktopHud?.getHostElement?.();
+    if (!menu || !anchor) return;
+    updateHudThemeMenuVisual();
+    const rect = anchor.getBoundingClientRect();
+    menu.style.display = 'block';
+    const menuW = 220;
+    const menuH = 96;
+    let left = rect.right - menuW;
+    let top = rect.top - menuH - 10;
+    if (left < 8) left = 8;
+    if (left + menuW > window.innerWidth - 8) left = window.innerWidth - menuW - 8;
+    if (top < 8) top = rect.bottom + 10;
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.pointerEvents = 'auto';
+    menu.style.opacity = '1';
+    menu.style.transform = 'translateY(0) scale(1)';
   }
 
   function closeMenu() {
@@ -1950,13 +2327,15 @@
     }
   }
 
-  function openMenu() {
-    if (!menuEl || !toggleBtn) return;
+  function openMenu(anchorEl = toggleBtn) {
+    closeHudThemeMenu();
+    const anchor = anchorEl && anchorEl.isConnected !== false ? anchorEl : toggleBtn;
+    if (!menuEl || !anchor) return;
     updateToggleVisual();
-    const rect = toggleBtn.getBoundingClientRect();
+    const rect = anchor.getBoundingClientRect();
     menuEl.style.display = 'block';
-    const menuW = 228;
-    const menuH = isDesktopChatTopWindow() ? 230 : 162;
+    const menuW = 240;
+    const menuH = isDesktopChatTopWindow() ? 276 : 208;
     let left = rect.right - menuW;
     let top = rect.top - menuH - 10;
     if (left < 8) left = 8;
@@ -1980,11 +2359,12 @@
 
   function mountToggleUI() {
     if (!shouldMountToggleUI() || !document.body) return;
-    document.querySelectorAll('[data-ag-zh-ui="1"]').forEach((n) => n.remove());
+    removeOwnResidualToggleUi();
 
     // 挂载水滴透镜折射 SVG 滤镜
     const filterSvg = createLiquidRefractionSvg();
     if (filterSvg) {
+      filterSvg.setAttribute?.(OWN_UI_ATTR, '1');
       document.body.appendChild(filterSvg);
       glassFilterSvg = filterSvg;
     }
@@ -1997,6 +2377,7 @@
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.setAttribute('data-ag-zh-ui', '1');
+    btn.setAttribute(OWN_UI_ATTR, '1');
     btn.setAttribute('translate', 'no');
     Object.assign(btn.style, {
       position: 'fixed',
@@ -2091,11 +2472,12 @@
     // macOS 原生 Liquid Glass Popover 菜单
     const menu = document.createElement('div');
     menu.setAttribute('data-ag-zh-ui', '1');
+    menu.setAttribute(OWN_UI_ATTR, '1');
     menu.setAttribute('translate', 'no');
     Object.assign(menu.style, {
       position: 'fixed',
       display: 'none',
-      width: '228px',
+      width: '240px',
       padding: '5px',
       borderRadius: '14px',
       border: '1px solid rgba(134, 142, 154, 0.32)',
@@ -2362,7 +2744,7 @@
       transition: 'background 0.14s ease',
     });
     const themeLabel = document.createElement('span');
-    themeLabel.textContent = '外观主题';
+    themeLabel.textContent = '中英球外观';
     const themeBadge = document.createElement('span');
     themeBadge.setAttribute('data-ag-zh-ui', '1');
     themeBadge.setAttribute('data-ag-opt', 'ui-theme-label');
@@ -2380,10 +2762,68 @@
       themeRow.style.background = 'transparent';
     });
     themeRow.addEventListener('click', () => {
-      const idx = UI_THEMES.indexOf(uiTheme);
-      const next = UI_THEMES[(idx + 1) % UI_THEMES.length];
-      setUiTheme(next);
+      const idx = COMPONENT_THEMES.indexOf(toggleTheme);
+      const next = COMPONENT_THEMES[(idx + 1) % COMPONENT_THEMES.length];
+      setToggleTheme(next, true);
     });
+
+    const themePaletteRow = document.createElement('div');
+    themePaletteRow.setAttribute('data-ag-zh-ui', '1');
+    themePaletteRow.setAttribute('data-ag-opt', 'ui-theme-palette');
+    Object.assign(themePaletteRow.style, {
+      display: 'grid',
+      gridTemplateColumns: 'repeat(4, 1fr)',
+      gap: '4px',
+      padding: '2px 6px 6px',
+      boxSizing: 'border-box',
+    });
+    for (const themeId of COMPONENT_THEMES) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.setAttribute('data-ag-zh-ui', '1');
+      chip.setAttribute('data-ag-theme-choice', themeId);
+      chip.setAttribute('data-ag-toggle-theme-choice', themeId);
+      chip.setAttribute('title', UI_THEME_LABELS[themeId] || themeId);
+      chip.setAttribute('aria-pressed', themeId === toggleTheme ? 'true' : 'false');
+      Object.assign(chip.style, {
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: '3px',
+        padding: '5px 2px',
+        border: '1px solid rgba(15,23,42,0.12)',
+        borderRadius: '8px',
+        background: 'transparent',
+        cursor: 'pointer',
+        fontSize: '10px',
+        fontWeight: '500',
+        lineHeight: '1.1',
+        userSelect: 'none',
+        transition: 'border-color 0.14s ease, background 0.14s ease',
+      });
+      const dot = document.createElement('span');
+      dot.setAttribute('data-ag-zh-ui', '1');
+      dot.setAttribute('data-ag-theme-dot', '1');
+      Object.assign(dot.style, {
+        width: '10px',
+        height: '10px',
+        borderRadius: '9999px',
+        background: getThemeDotBackground(themeId, false),
+        boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.14)',
+        flexShrink: '0',
+      });
+      const txt = document.createElement('span');
+      txt.setAttribute('data-ag-zh-ui', '1');
+      txt.textContent = UI_THEME_SHORT_LABELS[themeId] || themeId;
+      chip.appendChild(dot);
+      chip.appendChild(txt);
+      chip.addEventListener('click', (e) => {
+        e?.stopPropagation?.();
+        setToggleTheme(themeId, true);
+      });
+      themePaletteRow.appendChild(chip);
+    }
 
     menu.appendChild(toggleRow);
     menu.appendChild(divider);
@@ -2393,6 +2833,7 @@
       menu.appendChild(annotRow);
     }
     menu.appendChild(themeRow);
+    menu.appendChild(themePaletteRow);
 
     // 拖拽、磁吸停靠与单击逻辑（window 级指针追踪 + 纯 GPU translate3d 零回流拖曳 + 底栏多槽位换位与脱扣）
     const BTN_REST_TRANSITION =
@@ -2784,10 +3225,23 @@
       else openMenu();
     };
     const onDocPointerDown = (e) => {
-      if (menu.style.display !== 'block') return;
-      if (!menu.contains(e.target) && !btn.contains(e.target)) {
+      const hudHost = desktopHud?.getHostElement?.();
+      if (menu.style.display === 'block' && !menu.contains(e.target) && !btn.contains(e.target)) {
         closeMenu();
       }
+      if (
+        hudThemeMenuEl &&
+        hudThemeMenuEl.style.display === 'block' &&
+        !hudThemeMenuEl.contains(e.target) &&
+        !(hudHost && hudHost.contains?.(e.target))
+      ) {
+        closeHudThemeMenu();
+      }
+    };
+    const onMenuKeyDown = (e) => {
+      if (e?.key !== 'Escape') return;
+      if (menu.style.display === 'block') closeMenu();
+      if (hudThemeMenuEl && hudThemeMenuEl.style.display === 'block') closeHudThemeMenu();
     };
     const onResize = () => {
       if (!isCurrentlyDockedInDom && btn.style.left && btn.style.left !== 'auto') {
@@ -2804,6 +3258,7 @@
     btn.addEventListener('click', onClick);
     btn.addEventListener('contextmenu', onContextMenu);
     document.addEventListener('pointerdown', onDocPointerDown, true);
+    document.addEventListener('keydown', onMenuKeyDown, true);
     window.addEventListener('resize', onResize);
 
     removeUiListeners = [
@@ -2818,6 +3273,7 @@
         btn.removeEventListener('click', onClick);
         btn.removeEventListener('contextmenu', onContextMenu);
         document.removeEventListener('pointerdown', onDocPointerDown, true);
+        document.removeEventListener('keydown', onMenuKeyDown, true);
         window.removeEventListener('resize', onResize);
       },
     ];
@@ -2889,9 +3345,12 @@
       if (next !== toggleDocked) setToggleDocked(next, false, false);
     } else if (e.key === STORAGE_KEYS.dockOrder) {
       setDockOrder(e.newValue, false);
+    } else if (e.key === STORAGE_KEYS.toggleTheme) {
+      const next = normalizeComponentTheme(e.newValue, 'apollo');
+      if (next !== toggleTheme) setToggleTheme(next, false);
     } else if (e.key === STORAGE_KEYS.uiTheme) {
-      const next = normalizeUiTheme(e.newValue);
-      if (next !== uiTheme) setUiTheme(next, false);
+      const next = e.newValue === 'mix' ? 'sky' : normalizeComponentTheme(e.newValue, 'sky');
+      if (next !== panelTheme) setPanelTheme(next, false);
     }
   }
 
@@ -2912,11 +3371,12 @@
       desktopHud = createDesktopHudController({
         detectDarkTheme,
         getLang: () => currentLang,
-        getUiTheme: () => uiTheme,
+        getUiTheme: () => panelTheme,
         isEnabled: hudVisible,
         onAnchorChange: () => syncToggleDockState(false),
         onThemeChange: () => {
           updateToggleVisual();
+          updateHudThemeMenuVisual();
           desktopAnnotator?.syncTheme?.();
         },
         onMaintenanceTick: () => {
@@ -2945,7 +3405,7 @@
       desktopAnnotator = createDesktopAnnotatorController({
         detectDarkTheme,
         getLang: () => currentLang,
-        getUiTheme: () => uiTheme,
+        getUiTheme: () => panelTheme,
         isEnabled: annotatorEnabled,
       });
       window.__agAnnotatorSetEnabled = (next) => setAnnotatorEnabled(next);
@@ -2956,7 +3416,7 @@
       isPanelOpen: () => Boolean(desktopAnnotator?.isPanelOpen?.()),
       addExternalNote: (payload) => Boolean(desktopAnnotator?.addExternalNote?.(payload)),
       getLang: () => currentLang,
-      getUiTheme: () => uiTheme,
+      getUiTheme: () => panelTheme,
       notifyDockChange: () => syncDockOrder(false),
     };
     syncDockOrder(false);
@@ -3011,6 +3471,13 @@
       } catch {}
     }
     removeDockDragListeners = [];
+    if (removeHudMenuListener) {
+      try {
+        removeHudMenuListener();
+      } catch {}
+      removeHudMenuListener = null;
+      boundHudMenuEl = null;
+    }
     for (const tid of activeFlipTimers) {
       try {
         clearTimeout(tid);
@@ -3028,6 +3495,7 @@
       desktopAnnotator?.cleanup();
       toggleBtn?.remove();
       menuEl?.remove();
+      hudThemeMenuEl?.remove();
       glassFilterSvg?.remove();
       dockSlotIndicator?.remove();
     } catch {}
@@ -3044,12 +3512,15 @@
     delete window.__agAnnotatorBridge;
     delete window.__agZhSetDocked;
     delete window.__agZhSetDockOrder;
+    delete window.__agZhSetToggleTheme;
+    delete window.__agZhSetPanelTheme;
     delete window.__agZhSetUiTheme;
     toggleBtn = null;
     toggleThumb = null;
     zhSegEl = null;
     enSegEl = null;
     menuEl = null;
+    hudThemeMenuEl = null;
     switchTrackEl = null;
     switchKnobEl = null;
     hudSwitchTrackEl = null;

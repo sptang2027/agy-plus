@@ -1230,3 +1230,159 @@ test('跨插件底栏三微件丝滑拖拽排序 dockOrder、外部 agent-finder
   assert.equal(extFinderBtn.__agDockDragBound, false, 'cleanup 应解绑外部按钮拖拽标记');
   assert.equal(extFinderBtn.parentElement, rightGroup, 'cleanup 绝不得删除外部 agent-finder 按钮');
 });
+
+test('跨插件热更新零误删隔离、中英球与额度/批注主题完全独立及各自 4 色直选', () => {
+  const { mainOverlay } = buildArtifacts();
+  const env = createDockTestEnv();
+  const { document, body, window: win } = env;
+
+  const footer = document.createElement('div');
+  footer.className = 'agy-composer-footer';
+  footer._rect = { left: 200, top: 700, right: 820, bottom: 740, width: 620, height: 40 };
+  const leftGroup = document.createElement('div');
+  const rightGroup = document.createElement('div');
+  const sendBtn = document.createElement('button');
+  sendBtn._rect = { left: 760, top: 705, right: 800, bottom: 732, width: 40, height: 27 };
+
+  // 模拟 agent-finder 同时携带 data-ag-zh-ui="1" 与 data-agent-finder-ui="1" 的四类节点
+  const afTrigger = document.createElement('button');
+  afTrigger.setAttribute('data-ag-zh-ui', '1');
+  afTrigger.setAttribute('data-ag-nav-trigger', '1');
+  afTrigger.setAttribute('data-agent-finder-ui', '1');
+  afTrigger._rect = { left: 500, top: 705, right: 550, bottom: 732, width: 50, height: 27 };
+
+  const afRail = document.createElement('div');
+  afRail.setAttribute('data-ag-zh-ui', '1');
+  afRail.setAttribute('data-ag-nav-rail', '1');
+  afRail.setAttribute('data-agent-finder-ui', '1');
+
+  const afModal = document.createElement('div');
+  afModal.setAttribute('data-ag-zh-ui', '1');
+  afModal.setAttribute('data-ag-nav-modal', '1');
+  afModal.setAttribute('data-agent-finder-ui', '1');
+
+  const afMenu = document.createElement('div');
+  afMenu.setAttribute('data-ag-zh-ui', '1');
+  afMenu.setAttribute('data-ag-nav-menu', '1');
+  afMenu.setAttribute('data-agent-finder-ui', '1');
+
+  rightGroup.appendChild(afTrigger);
+  rightGroup.appendChild(sendBtn);
+  footer.appendChild(leftGroup);
+  footer.appendChild(rightGroup);
+  body.appendChild(footer);
+  body.appendChild(afRail);
+  body.appendChild(afModal);
+  body.appendChild(afMenu);
+
+  env.localStorage.setItem('agZhToggleDocked', '1');
+
+  const themeEvents = [];
+  win.addEventListener('ag-plugin-theme-change', (e) => {
+    themeEvents.push(e?.detail);
+  });
+
+  try {
+    // 第一次注入
+    vm.runInNewContext(mainOverlay, env.sandbox);
+    // 模拟版本热更新（换指纹重跑 MAIN_OVERLAY，触发 cleanup + mountToggleUI 清理）
+    win.__agZhRequestedFingerprint = 'ag2-main-hotreload-test';
+    vm.runInNewContext(mainOverlay, env.sandbox);
+
+    assert.equal(afTrigger.parentElement, rightGroup, '热更新后不得误删 agent-finder 触发按钮');
+    assert.equal(afRail.parentElement, body, '热更新后不得误删 agent-finder 时间轴');
+    assert.equal(afModal.parentElement, body, '热更新后不得误删 agent-finder 搜索弹窗');
+    assert.equal(afMenu.parentElement, body, '热更新后不得误删 agent-finder 设置菜单');
+
+    const toggleBtn = rightGroup.children.find(
+      (el) => el.getAttribute('data-ag-plus-own') === '1' && el.tagName === 'BUTTON'
+    );
+    const hudEl = rightGroup.querySelector('[data-ag-hud-host="1"]');
+    const menuEl = body.children.find(
+      (el) => el.getAttribute('data-ag-plus-own') === '1' && el.tagName === 'DIV' && el.querySelector?.('[data-ag-opt="ui-theme-palette"]')
+    );
+    assert.ok(toggleBtn && hudEl && menuEl, '应挂载自有 toggle、HUD 与含直选色板的菜单');
+    assert.equal(win.__agZhGetState().toggleTheme, 'apollo', '中英球默认应为 apollo');
+    assert.equal(win.__agZhGetState().panelTheme, 'sky', '额度与批注默认应为 sky');
+
+    // 右键 toggleBtn 打开菜单并验证 4 套中英球直选色板按钮
+    toggleBtn.dispatchEvent({ type: 'contextmenu', preventDefault() {}, stopPropagation() {} });
+    assert.equal(menuEl.style.display, 'block');
+    const toggleChips = menuEl.querySelectorAll('[data-ag-toggle-theme-choice]');
+    assert.equal(toggleChips.length, 4, '中英球右键菜单应包含 4 个直选色板按钮');
+
+    // 点击「薄荷」色板只更新中英球自身，绝不影响额度面板与长文批注
+    const mintChip = toggleChips.find((c) => c.getAttribute('data-ag-toggle-theme-choice') === 'mint');
+    assert.ok(mintChip);
+    mintChip.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(win.__agZhGetState().toggleTheme, 'mint');
+    assert.equal(win.__agZhGetState().panelTheme, 'sky', '改中英球颜色不得联动改变额度与批注主题');
+    assert.equal(win.__agAnnotatorBridge.getUiTheme(), 'sky', '长文批注主题应保持 sky 不变');
+    assert.equal(mintChip.getAttribute('aria-pressed'), 'true');
+    assert.equal(themeEvents.length, 0, '切换中英球主题不得广播干扰其他插件');
+
+    // 外部派发 ag-plugin-theme-change 也不得篡改 AGY Plus 主题
+    win.dispatchEvent({
+      type: 'ag-plugin-theme-change',
+      detail: { theme: 'glass', source: 'agent-finder' },
+    });
+    assert.equal(win.__agZhGetState().toggleTheme, 'mint');
+    assert.equal(win.__agZhGetState().panelTheme, 'sky');
+
+    // 右键 HUD 双环宿主应关闭中英球菜单并弹出专属「额度与批注外观」菜单
+    hudEl.dispatchEvent({ type: 'contextmenu', preventDefault() {}, stopPropagation() {} });
+    assert.equal(menuEl.style.display, 'none', '打开额度菜单时应自动收起中英球菜单');
+    const hudMenuEl = body.querySelector('[data-ag-hud-theme-menu="1"]');
+    assert.ok(hudMenuEl, '右键额度双环宿主应创建专属外观菜单');
+    assert.equal(hudMenuEl.style.display, 'block');
+    const panelChips = hudMenuEl.querySelectorAll('[data-ag-panel-theme-choice]');
+    assert.equal(panelChips.length, 4, '额度菜单应包含 4 个直选色板按钮');
+
+    // 点击「玻璃」色板同步更新额度与长文批注，绝不影响中英球
+    const glassPanelChip = panelChips.find((c) => c.getAttribute('data-ag-panel-theme-choice') === 'glass');
+    assert.ok(glassPanelChip);
+    glassPanelChip.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(win.__agZhGetState().panelTheme, 'glass');
+    assert.equal(win.__agAnnotatorBridge.getUiTheme(), 'glass', '长文批注应跟随额度面板切换为 glass');
+    assert.equal(win.__agZhGetState().toggleTheme, 'mint', '改额度与批注颜色不得联动改变中英球');
+    assert.equal(glassPanelChip.getAttribute('aria-pressed'), 'true');
+
+    // 验证旧版仅写过 agZhUiThemeV1 时，只改面板主题后重载，中英球主题绝不被面板主题覆盖
+    env.localStorage.removeItem('agZhToggleThemeV1');
+    env.localStorage.setItem('agZhUiThemeV1', 'apollo');
+    win.__agZhRequestedFingerprint = 'ag2-main-migration-test';
+    vm.runInNewContext(mainOverlay, env.sandbox);
+    assert.equal(win.__agZhGetState().toggleTheme, 'apollo');
+    assert.equal(win.__agZhGetState().panelTheme, 'apollo');
+    win.__agZhSetPanelTheme('glass');
+    win.__agZhRequestedFingerprint = 'ag2-main-migration-reload';
+    vm.runInNewContext(mainOverlay, env.sandbox);
+    assert.equal(win.__agZhGetState().toggleTheme, 'apollo', '重载后中英球主题必须保持 apollo 不被面板主题覆盖');
+    assert.equal(win.__agZhGetState().panelTheme, 'glass', '重载后额度与批注主题应保持 glass');
+
+    // 验证 data-ag-nav-preview 容器及其仅带 data-ag-zh-ui="1" 的子节点不会被误删，而旧版 AGY Plus 残留槽位会被清理
+    const afPreview = document.createElement('div');
+    afPreview.setAttribute('data-ag-nav-preview', '1');
+    const afPreviewChild = document.createElement('span');
+    afPreviewChild.setAttribute('data-ag-zh-ui', '1');
+    afPreview.appendChild(afPreviewChild);
+    body.appendChild(afPreview);
+
+    const legacySlot = document.createElement('div');
+    legacySlot.setAttribute('data-ag-zh-ui', '1');
+    legacySlot.setAttribute('data-ag-annot-slot', '1');
+    body.appendChild(legacySlot);
+
+    win.__agZhRequestedFingerprint = 'ag2-main-preview-guard';
+    vm.runInNewContext(mainOverlay, env.sandbox);
+    assert.equal(afPreviewChild.parentElement, afPreview, '不得误删 data-ag-nav-preview 内部子节点');
+    assert.equal(legacySlot.parentElement, null, '旧版 AGY Plus 残留批注槽位应在热接管时被清理');
+  } finally {
+    delete win.__agZhRequestedFingerprint;
+    try {
+      win.__agZhCleanup?.();
+    } finally {
+      env.clearTimers();
+    }
+  }
+});
