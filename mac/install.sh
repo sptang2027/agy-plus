@@ -151,6 +151,6 @@ say "  还原/卸载：  ./mac/uninstall.sh     （或双击「一键卸载.comm
 say "  检查服务：  launchctl list | grep zhpatch      （有输出=后台服务在运行）"
 say "────────────────────────────────────────────────"
 say ""
-say "开源仓库：https://github.com/sptang2026/agy-plus"
+say "开源仓库：https://github.com/sptang2027/agy-plus"
 
 /usr/bin/osascript -e 'display notification "已生效：中英文一键切换、额度上下文胶囊与 AI 长文批注均已就绪。" with title "AGY Plus · 安装完成"' >/dev/null 2>&1 || true

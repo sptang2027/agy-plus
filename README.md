@@ -1,6 +1,6 @@
 # AGY Plus — Google Antigravity 2.0 (AGY) macOS 增强插件
 
-> **一句话定位**：**AGY Plus**（`sptang2026/agy-plus`，原 `AntiGravity2.0-zh`）是一款专为 **macOS** 打造的 **Google Antigravity 2.0 (AGY)** 零改包桌面增强插件，纯 Node.js 22+ 零外部依赖，集 **中英文实时无损汉化**、**模型额度与上下文双环监测 + 智能压缩提醒**、**AI 长文零遮挡逐段/划词与语音批注** 于一体。
+> **一句话定位**：**AGY Plus**（`sptang2027/agy-plus`）是一款专为 **macOS** 打造的 **Google Antigravity 2.0 (AGY)** 零改包桌面增强插件，纯 Node.js 22+ 零外部依赖，集 **中英文实时无损汉化**、**模型额度与上下文双环监测 + 智能压缩提醒**、**AI 长文零遮挡逐段/划词与语音批注** 于一体。
 >
 > ## ⚠️ 仅限 macOS
 > 本工具**只支持 macOS**（Apple Silicon 与 Intel 均可，Windows / Linux 不支持），纯 Node.js 22+ 零外部依赖，无需 `npm install`。
@@ -139,14 +139,13 @@
 
 ```bash
 cd ~
-git clone https://github.com/sptang2026/agy-plus.git
+git clone https://github.com/sptang2027/agy-plus.git
 cd agy-plus
 chmod +x mac/install.sh 一键汉化.command 一键更新.command 一键卸载.command
 ./mac/install.sh
 ```
 
 > ⚠️ 请克隆到用户主目录下的固定位置（不要放在 `/tmp`），开机自启服务会直接引用该目录。
-> 💡 原仓库 `AntiGravity2.0-zh` 已更名为 `agy-plus`，旧链接会自动跳转，老用户直接在原目录运行 `./mac/update.sh` 即可无痛升级。
 
 ### 方式二：双击安装
 
@@ -156,7 +155,7 @@ chmod +x mac/install.sh 一键汉化.command 一键更新.command 一键卸载.c
 
 把仓库地址发给任意 Agent（Claude Code / Codex / Cursor / Antigravity 内置 Agent 等）：
 
-> 帮我安装 https://github.com/sptang2026/agy-plus ，按仓库里的 `AGENTS.md` 执行即可。注意安装后 App 会自动带调试端口重启一次，属正常现象。
+> 帮我安装 https://github.com/sptang2027/agy-plus ，按仓库里的 `AGENTS.md` 执行即可。注意安装后 App 会自动带调试端口重启一次，属正常现象。
 
 ---
 
@@ -236,3 +235,14 @@ node --test tests/*.test.mjs      # 运行全套回归测试
 - 调试端口仅绑定本机回环 `127.0.0.1` 动态空闲端口（`--remote-debugging-port=0`），不对外网开放。
 - 早期桌面版词库基线参考社区项目 [kdczyz/antigravity-chinese](https://github.com/kdczyz/antigravity-chinese)（MIT 协议）；桌面版本机额度与对话数据库字段协议参考社区项目 [Lumidarin/agy-capsule](https://github.com/Lumidarin/agy-capsule) 与 [wycocoyu/agy-context-dashboard](https://github.com/wycocoyu/agy-context-dashboard)（均为 MIT 协议），具体采集模块、Apple 液态玻璃界面与 AI 长文批注器均为本项目独立重写实现。
 - 本项目采用 MIT 协议开源，详见 [LICENSE](./LICENSE)；非官方项目，与 Google 无关。
+
+## 同系列独立工具（按需选用）
+
+以下工具均为独立项目，可按各自场景单独安装，也能自由搭配使用：
+
+| 工具 | 解决什么问题 |
+| --- | --- |
+| [**agy-region-unblock**](https://github.com/sptang2027/agy-region-unblock) | 解除 Antigravity 地区限制（`403`/`400`）与免 TUN 智能代理分流 |
+| **agy-plus**（当前仓库） | Antigravity 日常界面与状态中枢：实时汉化、双环额度监测、AI 长文零遮挡与语音批注 |
+| [**agent-finder**](https://github.com/sptang2027/agent-finder) | 给「人」回溯原话：时间线导航与同项目跨对话全文检索 |
+| [**seen-it**](https://github.com/sptang2027/seen-it) | 给「AI」省外部资料额度：本地记忆防重读省 Token、视频缺口续看、跨项目共享记忆 |

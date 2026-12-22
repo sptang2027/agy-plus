@@ -15,7 +15,7 @@ say "== 更新 AGY Plus（AntiGravity 2.0 增强插件） =="
 if [[ ! -d "$REPO_ROOT/.git" ]]; then
   say "❌ 当前目录不是 git 仓库（可能是下载的 zip 包），无法自动更新。"
   say "   请重新下载最新版后重新安装："
-  say "   https://github.com/sptang2026/agy-plus"
+  say "   https://github.com/sptang2027/agy-plus"
   exit 1
 fi
 
