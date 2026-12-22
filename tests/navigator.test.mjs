@@ -1662,18 +1662,37 @@ test('navigator.js：浮岛样式、current 增量缓存与切会话清空、折
       try {
         ctrl.start();
 
-        // 1) 右侧时间轴：无底座透明裸刻度 + 默认隐藏 + 滑入右侧 26px 显现
+        // 1) 右侧时间轴：原版浓郁阿波罗微仪表 + 默认隐藏 + 滑入右侧 26px 显现
         const railHost = env.body.querySelector('[data-ag-nav-rail="1"]');
         const railRoot = railHost.shadowRoot.querySelector('.nav-rail');
         const railStyleText = railHost.shadowRoot.querySelector('style').textContent;
-        assert.ok(railStyleText.includes('right: 10px;'), '无底座时间轴应贴近右侧 right: 10px');
-        assert.ok(railStyleText.includes('width: 24px;'), '无底座时间轴宽度应为 24px');
-        assert.ok(railStyleText.includes('background: transparent;'), '时间轴应彻底移除白底贴膏背景');
-        assert.ok(railStyleText.includes('border: none;'), '时间轴应移除边框');
-        assert.ok(railStyleText.includes('box-shadow: none;'), '时间轴应移除外阴影');
+        assert.ok(railStyleText.includes('right: 10px;'), '时间轴应贴近右侧 right: 10px');
+        assert.ok(railStyleText.includes('width: 34px;'), '样式 1 时间轴宽度应为 34px');
+        assert.ok(railStyleText.includes('--rail-bg: rgba(215, 210, 196, 0.94)'), '样式 1 时间轴应使用原版浓郁阿波罗底色 CSS 变量');
+        assert.ok(railStyleText.includes('--rail-border: #3C3A34'), '样式 1 时间轴应使用原版浓郁阿波罗描边 CSS 变量');
+        assert.ok(railStyleText.includes('right: 68px;'), '预览卡片应避让凸起时间轴位于 right: 68px');
+        assert.ok(railStyleText.includes('.nav-tick.is-dock-peak'), '时间轴样式应包含 .nav-tick.is-dock-peak');
+        assert.ok(railStyleText.includes('#2D6E96'), 'apollo 凸起选中胶囊应包含高对比底色 #2D6E96');
+        assert.ok(railStyleText.includes('#D8573A'), 'mint 凸起选中胶囊应包含高对比底色 #D8573A');
+        assert.ok(railStyleText.includes('#DD4F22'), 'sky 凸起选中胶囊应包含高对比底色 #DD4F22');
+        assert.ok(railRoot.querySelector('.nav-rail-bg-path'), '时间轴应包含内嵌 SVG 轮廓路径 .nav-rail-bg-path');
         assert.equal(railRoot.classList.contains('is-revealed'), false, '时间轴默认应完全隐藏');
         assert.equal(railRoot.classList.contains('needs-fallback-search'), true, '找不到底栏时应启用兜底搜索入口');
         assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-dark'), '1');
+        assert.equal(railRoot.getAttribute('data-theme'), 'apollo');
+        assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'sky');
+
+        ctrl.setUiTheme('mint');
+        assert.equal(railRoot.getAttribute('data-theme'), 'mint');
+        assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'mint');
+
+        ctrl.setUiTheme('glass');
+        assert.equal(railRoot.getAttribute('data-theme'), 'glass');
+        assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'glass');
+
+        ctrl.setUiTheme('mix');
+        assert.equal(railRoot.getAttribute('data-theme'), 'apollo');
+        assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'sky');
 
         // 鼠标滑入右侧 26px 热区 → 浮现；移出 220ms 后淡出
         env.doc.dispatchEvent({ type: 'mousemove', clientX: 1260, clientY: 300 });
@@ -3481,6 +3500,609 @@ test('审查修复 4：时间轴重绘取消挂起的长按定时器并隐藏已
       const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
       modalHost.shadowRoot.querySelectorAll('.nav-chip').find((b) => b.classList.contains('is-star'))?.click();
       assert.equal(modalHost.shadowRoot.querySelectorAll('.nav-item').length, 0, '旧会话不得被误标星');
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+});
+
+test('底栏触发键钩子、防误触与时间轴 macOS Dock 鱼眼波形动效', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-dock-wave' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const u3 = env.doc.createElement('div');
+  u3.setAttribute('data-testid', 'user-message-content');
+  u3.textContent = '第三条提问用于测试 Dock 波形';
+  convView.appendChild(u3);
+
+  const footer = env.doc.createElement('div');
+  footer.className = 'agy-composer-footer';
+  footer.getBoundingClientRect = () => ({ left: 100, top: 700, right: 700, bottom: 740, width: 600, height: 40 });
+  const leftGroup = env.doc.createElement('div');
+  const rightGroup = env.doc.createElement('div');
+  const sendBtn = env.doc.createElement('button');
+  rightGroup.appendChild(sendBtn);
+  footer.appendChild(leftGroup);
+  footer.appendChild(rightGroup);
+  env.body.appendChild(footer);
+
+  let triggerChanges = 0;
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-dock-wave',
+      onTriggerChange: () => {
+        triggerChanges += 1;
+      },
+    });
+    try {
+      ctrl.start();
+      const triggerEl = ctrl.getTriggerElement();
+      assert.ok(triggerEl, '有底栏时 getTriggerElement() 应返回触发键元素');
+      assert.ok(triggerChanges >= 1, '挂载触发键后应通知 onTriggerChange');
+
+      // 防误触：拖拽冷却期内点击不得打开搜索弹窗
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      const modalWrap = modalHost.shadowRoot.querySelector('.nav-modal-wrap');
+      triggerEl.__agSuppressClickUntil = Date.now() + 5000;
+      triggerEl.click();
+      assert.equal(modalWrap.classList.contains('is-open'), false, '拖拽冷却期内点击触发键不得打开弹窗');
+
+      triggerEl.__agSuppressClickUntil = 0;
+      triggerEl.click();
+      assert.equal(modalWrap.classList.contains('is-open'), true, '冷却期外点击触发键应正常打开弹窗');
+      ctrl.closeSearch();
+
+      // 禁用后 getTriggerElement 应返回 null
+      ctrl.setEnabled(false);
+      assert.equal(ctrl.getTriggerElement(), null);
+      ctrl.setEnabled(true);
+      assert.equal(ctrl.getTriggerElement(), triggerEl);
+
+      // 时间轴 Dock 鱼眼波形：mousemove / scroll 触发峰值与负向偏移，mouseleave 还原
+      const railHost = env.body.querySelector('[data-ag-nav-rail="1"]');
+      const railRoot = railHost.shadowRoot.querySelector('.nav-rail');
+      const railTicksEl = railHost.shadowRoot.querySelector('.nav-ticks');
+      const bgPath = railHost.shadowRoot.querySelector('.nav-rail-bg-path');
+      const previewEl = railHost.shadowRoot.querySelector('.nav-preview');
+      const ticks = railHost.shadowRoot.querySelectorAll('.nav-tick');
+      assert.equal(ticks.length, 3);
+      assert.ok(bgPath, '应存在 .nav-rail-bg-path');
+      assert.equal(bgPath.getAttribute('d').includes('C '), false, '未悬停时 SVG 轮廓应为直线圆角矩形');
+
+      railTicksEl.getBoundingClientRect = () => ({ left: 1200, top: 200, right: 1250, bottom: 300, width: 50, height: 100 });
+      railTicksEl.scrollTop = 0;
+      ticks.forEach((t, idx) => {
+        t.offsetTop = idx * 17;
+        t.offsetHeight = 12;
+      });
+
+      railRoot.dispatchEvent({ type: 'mouseenter' });
+      // 鼠标位于第 2 个刻度中心 (200 + 17 + 6 = 223)
+      railRoot.dispatchEvent({ type: 'mousemove', clientY: 223 });
+      assert.equal(railRoot.classList.contains('is-dock-active'), true);
+      assert.equal(ticks[1].classList.contains('is-dock-peak'), true, '中间刻度应成为 Dock 峰值');
+      assert.ok(ticks[1].style.transform.includes('scale('), '峰值刻度应应用 scale 放大');
+      assert.match(ticks[1].style.transform, /translate3d\(-\d/, '峰值刻度应向左侧负向凸起');
+      assert.ok(bgPath.getAttribute('d').includes('C '), '悬停激活后 SVG 轮廓应包含三次贝塞尔凸起曲线');
+      assert.equal(previewEl.classList.contains('is-visible'), true, '悬停激活后应稳定显示预览卡片');
+      assert.ok(previewEl.textContent.includes('右键标星'), '未标星预览卡片头部应展示右键标星轻提示');
+
+      // 反抖动守卫 1：微移 < 1.5px 死区不得改写刻度 transform
+      const prevTransform0 = ticks[0].style.transform;
+      const prevTransform1 = ticks[1].style.transform;
+      railRoot.dispatchEvent({ type: 'mousemove', clientY: 223.8 });
+      assert.equal(ticks[0].style.transform, prevTransform0, '微移 0.8px 不得改写邻近刻度 transform');
+      assert.equal(ticks[1].style.transform, prevTransform1, '微移 0.8px 不得改写峰值刻度 transform');
+
+      // 反抖动守卫 2：数据未变时触发 onDomMutations + renderRail，不得销毁重建刻度 DOM 且保持峰值
+      ctrl.onDomMutations([{ type: 'childList', target: convView }]);
+      await new Promise((r) => setTimeout(r, 180));
+      const ticksAfterMut = railHost.shadowRoot.querySelectorAll('.nav-tick');
+      assert.equal(ticksAfterMut.length, ticks.length);
+      for (let i = 0; i < ticks.length; i += 1) {
+        assert.equal(ticksAfterMut[i], ticks[i], `第 ${i} 个刻度 DOM 节点应保持同一引用不被重建`);
+      }
+      assert.equal(ticks[1].classList.contains('is-dock-peak'), true, 'DOM 无变化刷新后应保持原峰值刻度');
+
+      // 回归验证：单条 .nav-tick 触发 mouseleave 不得清除轨道波浪或预览
+      ticks[1].dispatchEvent({ type: 'mouseleave' });
+      assert.equal(railRoot.classList.contains('is-dock-active'), true, '单条刻度 mouseleave 不得清除 Dock 激活态');
+      assert.equal(ticks[1].classList.contains('is-dock-peak'), true, '单条刻度 mouseleave 不得清除峰值刻度');
+      assert.equal(previewEl.classList.contains('is-visible'), true, '单条刻度 mouseleave 不得闪退隐藏预览');
+      assert.ok(bgPath.getAttribute('d').includes('C '), '单条刻度 mouseleave 不得清除 SVG 凸起曲线');
+
+      // 滚动后无需移动鼠标即可随 scrollTop 重算峰值
+      railTicksEl.scrollTop = 17;
+      railTicksEl.dispatchEvent({ type: 'scroll' });
+      assert.equal(ticks[2].classList.contains('is-dock-peak'), true, 'scroll 后峰值应平滑切换至第 3 个刻度');
+      assert.equal(ticks[1].classList.contains('is-dock-peak'), false);
+
+      // mouseleave 后还原
+      railRoot.dispatchEvent({ type: 'mouseleave' });
+      assert.equal(railRoot.classList.contains('is-dock-active'), false);
+      assert.equal(ticks[2].classList.contains('is-dock-peak'), false);
+      assert.equal(ticks[2].style.transform, '');
+      assert.equal(previewEl.classList.contains('is-visible'), false, '离开时间轴后应隐藏预览卡片');
+      assert.equal(bgPath.getAttribute('d').includes('C '), false, '离开时间轴后 SVG 轮廓应恢复直线');
+
+      // 搜索弹窗一键标星与空状态引导
+      ctrl.openSearch('current');
+      const starBtnBefore = modalHost.shadowRoot.querySelector('.nav-item [data-nav-star="1"]');
+      assert.ok(starBtnBefore, '搜索结果卡片应包含 [data-nav-star="1"] 一键标星按钮');
+      assert.equal(starBtnBefore.classList.contains('is-starred'), false);
+      starBtnBefore.click();
+      const starBtnAfter = modalHost.shadowRoot.querySelector('.nav-item [data-nav-star="1"]');
+      assert.equal(starBtnAfter.classList.contains('is-starred'), true, '点击标星按钮后应高亮为 is-starred');
+      assert.equal(
+        railHost.shadowRoot.querySelectorAll('.nav-tick')[0].classList.contains('is-starred'),
+        true,
+        '弹窗标星后应同步高亮右侧时间轴对应刻度'
+      );
+
+      const starFilterChip = modalHost.shadowRoot.querySelectorAll('.nav-chip').find((b) => b.classList.contains('is-star'));
+      assert.ok(starFilterChip, '应存在「★ 仅看标星」筛选按钮');
+      starFilterChip.click();
+      assert.equal(modalHost.shadowRoot.querySelectorAll('.nav-item').length, 1, '开启仅看标星后应显示已标星条目');
+
+      modalHost.shadowRoot.querySelector('.nav-item [data-nav-star="1"]').click();
+      assert.equal(modalHost.shadowRoot.querySelectorAll('.nav-item').length, 0, '取消标星后仅看标星列表应为空');
+      const emptyEl = modalHost.shadowRoot.querySelector('.nav-empty');
+      assert.ok(emptyEl && emptyEl.textContent.includes('☆'), '仅看标星空状态应展示包含 ☆ 的操作引导');
+      ctrl.closeSearch();
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+});
+
+test('搜索弹窗悬停不触发 scrollIntoView、滚动冷却期防误触、键盘导航正常滚动且无变更刷新保留卡片 DOM', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-modal-smooth' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-modal-smooth',
+    });
+    try {
+      ctrl.start();
+      ctrl.openSearch('current');
+
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      const modalInput = modalHost.shadowRoot.querySelector('.nav-search-input');
+      const resultsEl = modalHost.shadowRoot.querySelector('.nav-results');
+      const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(cards.length, 3);
+      assert.equal(cards[0].classList.contains('is-selected'), true);
+
+      const scrollCalls = new Map();
+      cards.forEach((card, idx) => {
+        card.scrollIntoView = (opts) => {
+          card.scrolledIntoView = true;
+          if (!scrollCalls.has(idx)) scrollCalls.set(idx, []);
+          scrollCalls.get(idx).push(opts);
+        };
+      });
+
+      // 1. mouseenter 切换 is-selected，但绝不调用 scrollIntoView
+      cards[1].dispatchEvent({ type: 'mouseenter', clientX: 200, clientY: 260 });
+      assert.equal(cards[0].classList.contains('is-selected'), false);
+      assert.equal(cards[1].classList.contains('is-selected'), true);
+      assert.equal(scrollCalls.get(1)?.length || 0, 0, 'mouseenter 切换选中卡片不得调用 scrollIntoView');
+
+      // 微小指针抖动（< 1.5px）也不得抢改选中项
+      cards[2].dispatchEvent({ type: 'mouseenter', clientX: 200.5, clientY: 260.5 });
+      assert.equal(cards[1].classList.contains('is-selected'), true, '位移 < 1.5px 时不应切换选中项');
+      assert.equal(cards[2].classList.contains('is-selected'), false);
+
+      // 2. 键盘 ArrowDown 切换卡片时，正常调用新选中卡片的 scrollIntoView({ block: 'nearest' })
+      modalInput.dispatchEvent({ type: 'keydown', key: 'ArrowDown', preventDefault() {} });
+      assert.equal(cards[2].classList.contains('is-selected'), true);
+      assert.equal(cards[1].classList.contains('is-selected'), false);
+      assert.deepEqual(scrollCalls.get(2), [{ block: 'nearest' }], 'ArrowDown 应调用 scrollIntoView({ block: nearest })');
+
+      // 3. resultsEl 触发 scroll 后 140ms 内，卡片 mouseenter 不会抢改选中项
+      resultsEl.scrollTop = 120;
+      resultsEl.dispatchEvent({ type: 'scroll' });
+      cards[0].dispatchEvent({ type: 'mouseenter', clientX: 240, clientY: 180 });
+      assert.equal(cards[2].classList.contains('is-selected'), true, '滚动冷却期内 mouseenter 不得抢改选中项');
+      assert.equal(cards[0].classList.contains('is-selected'), false);
+      assert.equal(scrollCalls.get(0)?.length || 0, 0);
+
+      // 冷却期结束后（> 140ms）再悬停应可正常切换且仍不调用 scrollIntoView
+      await new Promise((r) => setTimeout(r, 170));
+      cards[0].dispatchEvent({ type: 'mouseenter', clientX: 240, clientY: 180 });
+      assert.equal(cards[0].classList.contains('is-selected'), true, '滚动冷却期过后悬停应正常切换选中项');
+      assert.equal(scrollCalls.get(0)?.length || 0, 0, '冷却期后 mouseenter 依然不得调用 scrollIntoView');
+
+      // 4. 弹窗打开期间后台触发无关 onDomMutations（数据未变），已渲染卡片 DOM 节点保持同一引用
+      ctrl.onDomMutations([{ type: 'childList', target: convView }]);
+      await new Promise((r) => setTimeout(r, 180));
+      const cardsAfterMut = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(cardsAfterMut.length, cards.length);
+      for (let i = 0; i < cards.length; i += 1) {
+        assert.equal(cardsAfterMut[i], cards[i], `第 ${i} 张卡片 DOM 节点应保持同一引用不被重建`);
+      }
+      assert.equal(resultsEl.scrollTop, 120, '无变更刷新后应保留 scrollTop');
+
+      ctrl.closeSearch();
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+});
+
+test('回归：批注折叠用户消息精准配对 DOM（无早期标记）、时间轴点击直接定位且关键词定位跳过隐藏节点', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-annot-locate' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const scroller = env.doc.createElement('div');
+  scroller.scrollHeight = 2800;
+  scroller.clientHeight = 600;
+  scroller.scrollTop = 100;
+  const scrollToCalls = [];
+  scroller.scrollTo = (opts) => {
+    scrollToCalls.push(opts);
+    if (opts && Number.isFinite(opts.top)) scroller.scrollTop = opts.top;
+  };
+  scroller.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1200, bottom: 600, width: 1200, height: 600 });
+  env.body.appendChild(scroller);
+  scroller.appendChild(convView);
+
+  const annotText = '这是批注发送的第37条消息，包含批注关键词需要精准定位';
+  const annotContainer = env.doc.createElement('div');
+  annotContainer.setAttribute('data-testid', 'user-message-content');
+  Object.defineProperty(annotContainer, 'innerText', {
+    get: () => '',
+    configurable: true,
+  });
+
+  const rawHidden = env.doc.createElement('div');
+  rawHidden.setAttribute('data-quotable', 'true');
+  rawHidden.setAttribute('data-ag-annot-raw-hidden', '1');
+  rawHidden.textContent = annotText;
+
+  const bubbleView = env.doc.createElement('div');
+  bubbleView.setAttribute('data-ag-annot-bubble-view', '1');
+  bubbleView.setAttribute('data-ag-zh-ui', '1');
+
+  annotContainer.appendChild(rawHidden);
+  annotContainer.appendChild(bubbleView);
+  convView.appendChild(annotContainer);
+
+  const rectAtOffset = (baseTop, height) => () => {
+    const top = baseTop - scroller.scrollTop;
+    return { left: 80, top, right: 680, bottom: top + height, width: 600, height };
+  };
+  env.u1.getBoundingClientRect = rectAtOffset(720, 60);
+  env.a1.getBoundingClientRect = rectAtOffset(840, 80);
+  env.u2.getBoundingClientRect = rectAtOffset(980, 60);
+  annotContainer.getBoundingClientRect = rectAtOffset(1450, 90);
+
+  const hiddenTextNode = {
+    nodeType: 3,
+    nodeValue: annotText,
+    isConnected: true,
+    parentElement: rawHidden,
+  };
+  const rangeTargets = [];
+  const prevCss = Object.getOwnPropertyDescriptor(globalThis, 'CSS');
+  const prevHighlight = Object.getOwnPropertyDescriptor(globalThis, 'Highlight');
+  const prevNodeFilter = Object.getOwnPropertyDescriptor(globalThis, 'NodeFilter');
+  const highlightMap = new Map();
+  class FakeHighlight {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  }
+  env.doc.createTreeWalker = (root) => {
+    const nodes = root === annotContainer ? [hiddenTextNode] : [];
+    let idx = 0;
+    return { nextNode: () => (idx < nodes.length ? nodes[idx++] : null) };
+  };
+  env.doc.createRange = () => ({
+    setStart(node) {
+      rangeTargets.push(node);
+    },
+    setEnd() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+    getClientRects: () => [],
+  });
+  Object.defineProperty(globalThis, 'CSS', { value: { highlights: highlightMap }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Highlight', { value: FakeHighlight, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'NodeFilter', { value: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 }, configurable: true, writable: true });
+
+  try {
+    await withNavigatorGlobals(env, async () => {
+      const ctrl = createDesktopNavigatorController({
+        detectDarkTheme: () => false,
+        getLang: () => 'zh',
+        isEnabled: true,
+        getConversationId: () => 'conv-annot-locate',
+      });
+      try {
+        ctrl.start();
+        ctrl.updateProjectHistory({
+          status: 'ok',
+          unchanged: false,
+          revision: 'proj-annot-1',
+          items: [],
+          current: {
+            status: 'ok',
+            unchanged: false,
+            revision: 'cur-annot-1',
+            itemCount: 4,
+            compactedCount: 0,
+            items: [
+              { id: 'db-u1', idx: 0, role: 'user', text: env.u1.textContent, urls: [], attachments: [], beforeCompact: false },
+              { id: 'db-a1', idx: 1, role: 'assistant', text: env.a1.textContent, urls: [], attachments: [], beforeCompact: false },
+              { id: 'db-u2', idx: 2, role: 'user', text: env.u2.textContent, urls: [], attachments: [], beforeCompact: false },
+              { id: 'db-u3', idx: 3, role: 'user', text: annotText, urls: [], attachments: [], beforeCompact: false },
+            ],
+          },
+        });
+
+        const railHost = env.body.querySelector('[data-ag-nav-rail="1"]');
+        const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+        const modalWrap = modalHost.shadowRoot.querySelector('.nav-modal-wrap');
+        const ticks = railHost.shadowRoot.querySelectorAll('.nav-tick');
+        assert.equal(ticks.length, 3, '应准确合并 3 条用户提问，不重复分裂');
+        const annotTick = ticks[2];
+        assert.equal(annotTick.classList.contains('is-archived'), false, '批注用户消息应匹配 inDom=true，不得标为早期/归档');
+
+        // 打开搜索确认该条无「早期」徽章
+        ctrl.openSearch('current');
+        const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+        input.value = '批注关键词';
+        input.dispatchEvent({ type: 'input', target: input });
+        const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+        assert.equal(cards.length, 1);
+        assert.equal(cards[0].querySelector('.nav-early-badge'), null, '匹配 DOM 的批注消息不得显示早期徽章');
+        ctrl.closeSearch();
+
+        // 1) 点击时间轴刻度直接居中定位并高亮，不误弹搜索弹窗
+        scrollToCalls.length = 0;
+        annotTick.click();
+        assert.equal(modalWrap.classList.contains('is-open'), false, '点击时间轴刻度不得误弹搜索弹窗');
+        assert.ok(scrollToCalls.length >= 1, '点击批注刻度应滚动聊天容器居中定位');
+        assert.equal(annotContainer.getAttribute('data-ag-nav-flash'), '1', '应闪烁高亮批注消息容器');
+        const hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+        assert.ok(hlLayer && hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length === 1, '应渲染可见气泡整块高亮层');
+
+        // 2) 按关键词定位：跳过 [data-ag-annot-raw-hidden="1"] 隐藏节点，走可见气泡居中滚动 + 卡片高亮
+        scrollToCalls.length = 0;
+        rangeTargets.length = 0;
+        scroller.scrollTop = 100;
+        ctrl.openSearch('current');
+        input.value = '批注关键词';
+        input.dispatchEvent({ type: 'input', target: input });
+        const hitCards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+        assert.equal(hitCards.length, 1);
+        hitCards[0].querySelectorAll('.nav-act-btn')[0].click();
+        await new Promise((r) => setImmediate(r));
+
+        assert.equal(rangeTargets.length, 0, 'extractKeywordRanges 必须跳过 [data-ag-annot-raw-hidden="1"] 隐藏文本节点');
+        assert.equal(modalWrap.classList.contains('is-open'), false, '命中 DOM 后应关闭搜索浮层');
+        assert.ok(scrollToCalls.length >= 1, '关键词定位应跳过隐藏节点并滚动可见气泡容器');
+        assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length, 1, '关键词定位应渲染可见气泡整块卡片高亮');
+        assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-rect').length, 0, '不应基于隐藏节点创建零尺寸文本高亮');
+      } finally {
+        ctrl.cleanup();
+      }
+    });
+  } finally {
+    if (prevCss) Object.defineProperty(globalThis, 'CSS', prevCss);
+    else delete globalThis.CSS;
+    if (prevHighlight) Object.defineProperty(globalThis, 'Highlight', prevHighlight);
+    else delete globalThis.Highlight;
+    if (prevNodeFilter) Object.defineProperty(globalThis, 'NodeFilter', prevNodeFilter);
+    else delete globalThis.NodeFilter;
+  }
+});
+
+test('回归：右侧时间轴底部「回到底部」按钮挂载、防误触及点击滚到底部并激活末条刻度', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-bottom-btn' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const scroller = env.doc.createElement('div');
+  scroller.scrollHeight = 3200;
+  scroller.clientHeight = 600;
+  scroller.scrollTop = 120;
+  const scrollToCalls = [];
+  scroller.scrollTo = (opts) => {
+    scrollToCalls.push(opts);
+    if (opts && Number.isFinite(opts.top)) scroller.scrollTop = opts.top;
+  };
+  scroller.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1200, bottom: 600, width: 1200, height: 600 });
+  env.body.appendChild(scroller);
+  scroller.appendChild(convView);
+
+  const u3 = env.doc.createElement('div');
+  u3.setAttribute('data-testid', 'user-message-content');
+  u3.textContent = '最后一条提问消息';
+  convView.appendChild(u3);
+
+  const rectAtOffset = (baseTop, height) => () => {
+    const top = baseTop - scroller.scrollTop;
+    return { left: 80, top, right: 680, bottom: top + height, width: 600, height };
+  };
+  env.u1.getBoundingClientRect = rectAtOffset(240, 60);
+  env.a1.getBoundingClientRect = rectAtOffset(360, 80);
+  env.u2.getBoundingClientRect = rectAtOffset(1200, 60);
+  u3.getBoundingClientRect = rectAtOffset(2900, 80);
+
+  let currentLang = 'zh';
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => currentLang,
+      isEnabled: true,
+      getConversationId: () => 'conv-bottom-btn',
+    });
+    try {
+      ctrl.start();
+
+      const railHost = env.body.querySelector('[data-ag-nav-rail="1"]');
+      const railRoot = railHost.shadowRoot.querySelector('.nav-rail');
+      const railTicksEl = railHost.shadowRoot.querySelector('.nav-ticks');
+      const dividerEl = railHost.shadowRoot.querySelector('.nav-rail-divider');
+      const bottomBtn = railHost.shadowRoot.querySelector('[data-nav-scroll-bottom="1"]');
+      const previewEl = railHost.shadowRoot.querySelector('.nav-preview');
+
+      assert.ok(dividerEl, '时间轴底部应存在分割线 .nav-rail-divider');
+      assert.ok(bottomBtn, '时间轴底部应挂载 [data-nav-scroll-bottom="1"] 按钮');
+      assert.equal(bottomBtn.getAttribute('title'), '回到底部（最新消息）');
+      const children = railRoot.children;
+      assert.ok(
+        children.indexOf(bottomBtn) > children.indexOf(dividerEl) &&
+          children.indexOf(dividerEl) > children.indexOf(railTicksEl),
+        '回到底部按钮应位于 .nav-ticks 与分割线之后'
+      );
+
+      // 切换英文同步校验提示文案
+      ctrl.setLang('en');
+      assert.equal(bottomBtn.getAttribute('title'), 'Jump to bottom (latest)');
+      assert.equal(bottomBtn.getAttribute('aria-label'), 'Jump to bottom (latest)');
+
+      const ticks = railHost.shadowRoot.querySelectorAll('.nav-tick');
+      // 先点击第一条刻度，确保 activeUserIndex 不在最后一条
+      ticks[0].click();
+      assert.equal(ticks[0].classList.contains('is-active'), true);
+      assert.equal(ticks[ticks.length - 1].classList.contains('is-active'), false);
+
+      // 悬停预览后移入底部按钮：应隐藏预览且 mousemove 不触发刻度鱼眼抢选
+      ticks[0].dispatchEvent({ type: 'mouseenter' });
+      assert.equal(previewEl.classList.contains('is-visible'), true);
+      bottomBtn.dispatchEvent({ type: 'mouseenter' });
+      assert.equal(previewEl.classList.contains('is-visible'), false, '移入底部按钮应隐藏刻度预览');
+      railRoot.dispatchEvent({ type: 'mousemove', target: bottomBtn, clientY: 260 });
+      assert.equal(
+        ticks.some((t) => t.classList.contains('is-dock-peak')),
+        false,
+        '鼠标位于底部按钮内移动不得触发刻度鱼眼误抢选'
+      );
+
+      // 点击「回到底部」：滚动至 scroller.scrollHeight 并激活末条刻度
+      railTicksEl.scrollHeight = 420;
+      railTicksEl.scrollTop = 0;
+      scrollToCalls.length = 0;
+      bottomBtn.click();
+
+      assert.equal(scrollToCalls.length, 1);
+      assert.deepEqual(scrollToCalls[0], { top: 3200, behavior: 'smooth' });
+      assert.equal(scroller.scrollTop, 3200, '点击回到底部后 scroller.scrollTop 应等于 scrollHeight');
+      assert.equal(railTicksEl.scrollTop, 420, '时间轴刻度列表也应同步滚到底部');
+      assert.equal(ticks[0].classList.contains('is-active'), false);
+      assert.equal(ticks[ticks.length - 1].classList.contains('is-active'), true, '最后一条刻度应被标为 is-active');
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+});
+
+test('回归：findHighlightTargetElements 跳过 [data-ag-annot-raw-hidden="1"] 内的隐藏链接，不会误高亮成隐形框', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-hidden-anchor-skip' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const scroller = env.doc.createElement('div');
+  scroller.scrollHeight = 2000;
+  scroller.clientHeight = 600;
+  scroller.scrollTop = 0;
+  const scrollToCalls = [];
+  scroller.scrollTo = (opts) => {
+    scrollToCalls.push(opts);
+    if (opts && Number.isFinite(opts.top)) scroller.scrollTop = opts.top;
+  };
+  scroller.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1200, bottom: 600, width: 1200, height: 600 });
+  env.body.appendChild(scroller);
+  scroller.appendChild(convView);
+
+  const annotText = '检查链接 https://example.com/hidden-target 的批注消息';
+  const annotContainer = env.doc.createElement('div');
+  annotContainer.setAttribute('data-testid', 'user-message-content');
+  Object.defineProperty(annotContainer, 'innerText', {
+    get: () => '',
+    configurable: true,
+  });
+
+  const rawHidden = env.doc.createElement('div');
+  rawHidden.setAttribute('data-quotable', 'true');
+  rawHidden.setAttribute('data-ag-annot-raw-hidden', '1');
+
+  const hiddenAnchor = env.doc.createElement('a');
+  hiddenAnchor.setAttribute('href', 'https://example.com/hidden-target');
+  hiddenAnchor.textContent = 'https://example.com/hidden-target';
+  let hiddenAnchorRectCalls = 0;
+  hiddenAnchor.getBoundingClientRect = () => {
+    hiddenAnchorRectCalls += 1;
+    return { left: 100, top: 200, right: 260, bottom: 220, width: 160, height: 20 };
+  };
+  rawHidden.appendChild(hiddenAnchor);
+
+  const bubbleView = env.doc.createElement('div');
+  bubbleView.setAttribute('data-ag-annot-bubble-view', '1');
+  bubbleView.setAttribute('data-ag-zh-ui', '1');
+
+  annotContainer.appendChild(rawHidden);
+  annotContainer.appendChild(bubbleView);
+  convView.appendChild(annotContainer);
+
+  const rectAtOffset = (baseTop, height) => () => {
+    const top = baseTop - scroller.scrollTop;
+    return { left: 80, top, right: 680, bottom: top + height, width: 600, height };
+  };
+  env.u1.getBoundingClientRect = rectAtOffset(200, 60);
+  env.a1.getBoundingClientRect = rectAtOffset(320, 80);
+  env.u2.getBoundingClientRect = rectAtOffset(460, 60);
+  annotContainer.getBoundingClientRect = rectAtOffset(1100, 90);
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-hidden-anchor-skip',
+    });
+    try {
+      ctrl.start();
+      ctrl.updateProjectHistory({
+        status: 'ok',
+        unchanged: false,
+        revision: 'proj-hidden-anchor-1',
+        items: [],
+        current: {
+          status: 'ok',
+          unchanged: false,
+          revision: 'cur-hidden-anchor-1',
+          itemCount: 4,
+          compactedCount: 0,
+          items: [
+            { id: 'db-u1', idx: 0, role: 'user', text: env.u1.textContent, urls: [], attachments: [], beforeCompact: false },
+            { id: 'db-a1', idx: 1, role: 'assistant', text: env.a1.textContent, urls: [], attachments: [], beforeCompact: false },
+            { id: 'db-u2', idx: 2, role: 'user', text: env.u2.textContent, urls: [], attachments: [], beforeCompact: false },
+            { id: 'db-u3', idx: 3, role: 'user', text: annotText, urls: ['https://example.com/hidden-target'], attachments: [], beforeCompact: false },
+          ],
+        },
+      });
+
+      const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+      const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+      ctrl.openSearch('current');
+      input.value = 'hidden-target';
+      input.dispatchEvent({ type: 'input', target: input });
+      const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+      assert.equal(cards.length, 1);
+
+      hiddenAnchorRectCalls = 0;
+      cards[0].querySelectorAll('.nav-act-btn')[0].click();
+      await new Promise((r) => setImmediate(r));
+
+      const hlLayer = env.body.querySelector('[data-ag-nav-hl-layer="1"]');
+      assert.equal(hiddenAnchorRectCalls, 0, '不应读取 [data-ag-annot-raw-hidden="1"] 内隐藏 <a> 的几何矩形');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-rect').length, 0, '不应为隐藏 <a> 渲染单独的高亮框');
+      assert.equal(hlLayer.querySelectorAll('.ag-nav-hl-card-rect').length, 1, '应回退为整块可见卡片高亮');
+      assert.ok(scrollToCalls.length >= 1, '应正常滚动定位到目标消息容器');
     } finally {
       ctrl.cleanup();
     }

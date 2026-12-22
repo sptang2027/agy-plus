@@ -212,7 +212,48 @@
     annotatorEnabled: 'agZhAnnotatorEnabled',
     navigatorEnabled: 'agZhNavigatorEnabled',
     docked: 'agZhToggleDocked',
+    dockOrder: 'agZhDockOrder',
+    uiTheme: 'agZhUiThemeV1',
   };
+
+  const DEFAULT_DOCK_ORDER = ['nav', 'toggle', 'hud'];
+  const DOCK_WIDGET_IDS = new Set(DEFAULT_DOCK_ORDER);
+
+  function normalizeDockOrder(raw) {
+    let arr = raw;
+    if (typeof raw === 'string') {
+      try {
+        arr = JSON.parse(raw);
+      } catch {
+        arr = null;
+      }
+    }
+    const out = [];
+    if (Array.isArray(arr)) {
+      for (const item of arr) {
+        if (DOCK_WIDGET_IDS.has(item) && !out.includes(item)) {
+          out.push(item);
+        }
+      }
+    }
+    for (const def of DEFAULT_DOCK_ORDER) {
+      if (!out.includes(def)) out.push(def);
+    }
+    return out;
+  }
+
+  const UI_THEMES = ['mix', 'apollo', 'mint', 'sky', 'glass'];
+  const UI_THEME_LABELS = {
+    mix: '复古混搭',
+    apollo: '阿波罗',
+    mint: '薄荷画报',
+    sky: '晴空机柜',
+    glass: '液态玻璃',
+  };
+
+  function normalizeUiTheme(raw) {
+    return UI_THEMES.includes(raw) ? raw : 'mix';
+  }
 
   function loadPref(key) {
     try {
@@ -241,8 +282,12 @@
   let annotatorEnabled = loadPref(STORAGE_KEYS.annotatorEnabled) !== '0';
   let navigatorEnabled = loadPref(STORAGE_KEYS.navigatorEnabled) !== '0';
   let toggleDocked = loadPref(STORAGE_KEYS.docked) === '1';
+  let dockOrder = normalizeDockOrder(loadPref(STORAGE_KEYS.dockOrder));
+  let uiTheme = normalizeUiTheme(loadPref(STORAGE_KEYS.uiTheme));
   let isCurrentlyDockedInDom = false;
   let dockAnimTimer = null;
+  const activeFlipTimers = new Set();
+  const flipTimerByEl = new WeakMap();
   let originalDocLang = document.documentElement?.getAttribute('lang') ?? '';
 
   function writeTextNode(node, nextVal, isFragment = false) {
@@ -789,17 +834,488 @@
     btn.style.bottom = '16px';
   }
 
-  function applyToggleDockLayout(dockInDom, hudHostEl, animate = false, restoreFloatingPos = true) {
+  function getElementChildren(el) {
+    if (!el) return [];
+    const list = el.children || el.childNodes || [];
+    const out = [];
+    for (let i = 0; i < list.length; i += 1) {
+      if (list[i] && list[i].nodeType === 1) out.push(list[i]);
+    }
+    return out;
+  }
+
+  function resolveDockContainer() {
+    const hudHost = hudVisible ? desktopHud?.getHostElement?.() || null : null;
+    if (hudHost?.parentElement) return hudHost.parentElement;
+    const navTrigger = navigatorEnabled ? desktopNavigator?.getTriggerElement?.() || null : null;
+    if (navTrigger?.parentElement) return navTrigger.parentElement;
+    if (typeof document.querySelectorAll !== 'function') return null;
+    const NON_MAIN_COMPOSER_SELECTOR =
+      '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
+    const footers = document.querySelectorAll('.agy-composer-footer');
+    let fallback = null;
+    for (const footer of footers) {
+      if (footer.closest?.(NON_MAIN_COMPOSER_SELECTOR)) continue;
+      let visible = true;
+      try {
+        if (
+          typeof footer.checkVisibility === 'function' &&
+          !footer.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        ) {
+          visible = false;
+        } else if (typeof footer.getBoundingClientRect === 'function') {
+          const r = footer.getBoundingClientRect();
+          if (r && r.width <= 40 && r.height <= 12) visible = false;
+        }
+      } catch {}
+      if (visible) {
+        const kids = getElementChildren(footer);
+        return kids.length >= 2 ? kids[kids.length - 1] : footer;
+      }
+      if (!fallback) fallback = footer;
+    }
+    if (fallback) {
+      const kids = getElementChildren(fallback);
+      return kids.length >= 2 ? kids[kids.length - 1] : fallback;
+    }
+    return null;
+  }
+
+  function ensureDockSlotIndicator() {
+    if (dockSlotIndicator && dockSlotIndicator.isConnected !== false) return dockSlotIndicator;
+    if (!document.body || typeof document.createElement !== 'function') return null;
+    const el = document.createElement('div');
+    el.setAttribute('data-ag-zh-ui', '1');
+    el.setAttribute('translate', 'no');
+    Object.assign(el.style, {
+      position: 'fixed',
+      width: '3px',
+      height: '22px',
+      borderRadius: '9999px',
+      pointerEvents: 'none',
+      zIndex: '2147483642',
+      display: 'none',
+      transition: 'left 0.08s ease-out, top 0.08s ease-out',
+    });
+    document.body.appendChild(el);
+    dockSlotIndicator = el;
+    return el;
+  }
+
+  function getDockIndicatorColor() {
+    const isDark = detectDarkTheme();
+    const resolved = uiTheme === 'mix' ? 'apollo' : uiTheme;
+    if (resolved === 'mint') return isDark ? '#7EC5A9' : '#4F8C7C';
+    if (resolved === 'sky') return isDark ? '#7FB5D8' : '#2B78A9';
+    if (resolved === 'glass') return isDark ? '#64D2FF' : '#0A7AFF';
+    return isDark ? '#6CE8A4' : '#2D6E96';
+  }
+
+  function showDockIndicator(x, centerY) {
+    const el = ensureDockSlotIndicator();
+    if (!el || !Number.isFinite(x) || !Number.isFinite(centerY)) return;
+    const color = getDockIndicatorColor();
+    el.style.background = color;
+    el.style.boxShadow = `0 0 8px ${color}`;
+    el.style.left = `${Math.round(x - 1.5)}px`;
+    el.style.top = `${Math.round(centerY - 11)}px`;
+    el.style.display = 'block';
+  }
+
+  function hideDockIndicator() {
+    if (dockSlotIndicator) {
+      dockSlotIndicator.style.display = 'none';
+    }
+  }
+
+  function findNativeAnchor(container, agyEls) {
+    const kids = getElementChildren(container);
+    for (const child of kids) {
+      if (child.hasAttribute?.('data-ag-zh-ui')) continue;
+      if (agyEls.includes(child)) continue;
+      return child;
+    }
+    return null;
+  }
+
+  function buildDockSlots(container, excludeId) {
+    if (!container) return null;
+    const navEl = navigatorEnabled ? desktopNavigator?.getTriggerElement?.() || null : null;
+    const hudEl = hudVisible ? desktopHud?.getHostElement?.() || null : null;
+    const widgetMap = {
+      nav: navEl && navEl.parentElement === container ? navEl : null,
+      toggle: toggleDocked && toggleBtn && toggleBtn.parentElement === container ? toggleBtn : null,
+      hud: hudEl && hudEl.parentElement === container ? hudEl : null,
+    };
+
+    const visibleOthers = [];
+    for (const id of dockOrder) {
+      if (id === excludeId) continue;
+      const el = widgetMap[id];
+      if (!el) continue;
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || !(rect.width > 0 && rect.height > 0)) continue;
+      visibleOthers.push({
+        id,
+        el,
+        rect: {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        },
+      });
+    }
+
+    const anchorIds = visibleOthers.map((v) => v.id);
+    const slots = [];
+    const n = visibleOthers.length;
+
+    if (n > 0) {
+      const groupLeft = Math.min(...visibleOthers.map((v) => v.rect.left));
+      const groupRight = Math.max(...visibleOthers.map((v) => v.rect.right));
+      const groupTop = Math.min(...visibleOthers.map((v) => v.rect.top));
+      const groupBottom = Math.max(...visibleOthers.map((v) => v.rect.bottom));
+      const centerY =
+        visibleOthers.reduce((acc, v) => acc + v.rect.top + v.rect.height / 2, 0) / visibleOthers.length;
+
+      for (let k = 0; k <= n; k += 1) {
+        let gapX = 0;
+        let slotLeft = 0;
+        let slotTop = visibleOthers[Math.min(k, n - 1)].rect.top;
+        if (k === 0) {
+          gapX = visibleOthers[0].rect.left - 3;
+          slotLeft = visibleOthers[0].rect.left - 77;
+          slotTop = visibleOthers[0].rect.top;
+        } else if (k === n) {
+          gapX = visibleOthers[n - 1].rect.right + 3;
+          slotLeft = visibleOthers[n - 1].rect.right + 6;
+          slotTop = visibleOthers[n - 1].rect.top;
+        } else {
+          const prevR = visibleOthers[k - 1].rect;
+          const nextR = visibleOthers[k].rect;
+          gapX = (prevR.right + nextR.left) / 2;
+          slotLeft = nextR.left - 77;
+          slotTop = (prevR.top + nextR.top) / 2;
+        }
+        slots.push({
+          insertIdxInVisible: k,
+          gapX,
+          slotLeft,
+          slotTop,
+          centerY,
+          anchorIds,
+        });
+      }
+      return { slots, visibleOthers, groupLeft, groupRight, groupTop, groupBottom, centerY };
+    }
+
+    const nativeAnchor = findNativeAnchor(container, [navEl, toggleBtn, hudEl].filter(Boolean));
+    const anchorRect = nativeAnchor?.getBoundingClientRect?.();
+    const containerRect = container.getBoundingClientRect?.();
+    const refRect = anchorRect && anchorRect.width > 0 ? anchorRect : containerRect;
+    if (!refRect || !(refRect.width > 0 || refRect.height > 0)) return null;
+
+    const hasAnchor = Boolean(anchorRect && anchorRect.width > 0);
+    const gapX = hasAnchor ? refRect.left - 3 : refRect.left + 3;
+    const slotLeft = hasAnchor ? refRect.left - 77 : refRect.left;
+    const slotTop = refRect.top;
+    const centerY = refRect.top + (refRect.height || 27) / 2;
+    slots.push({
+      insertIdxInVisible: 0,
+      gapX,
+      slotLeft,
+      slotTop,
+      centerY,
+      anchorIds: [],
+    });
+    return {
+      slots,
+      visibleOthers: [],
+      groupLeft: gapX,
+      groupRight: gapX,
+      groupTop: slotTop,
+      groupBottom: slotTop + (refRect.height || 27),
+      centerY,
+    };
+  }
+
+  function applyOrderWithMovedId(currentOrder, movedId, visibleOtherIds, insertIdx) {
+    const base = normalizeDockOrder(currentOrder);
+    const hiddenIds = base.filter((id) => id !== movedId && !visibleOtherIds.includes(id));
+    const result = [...visibleOtherIds];
+    const clampedIdx = Math.max(0, Math.min(insertIdx, result.length));
+    result.splice(clampedIdx, 0, movedId);
+
+    for (const hid of hiddenIds) {
+      const origIdx = base.indexOf(hid);
+      let placed = false;
+      for (let i = origIdx + 1; i < base.length; i += 1) {
+        const afterId = base[i];
+        if (visibleOtherIds.includes(afterId)) {
+          const pos = result.indexOf(afterId);
+          if (pos !== -1) {
+            result.splice(pos, 0, hid);
+            placed = true;
+            break;
+          }
+        }
+      }
+      if (!placed) {
+        for (let i = origIdx - 1; i >= 0; i -= 1) {
+          const beforeId = base[i];
+          if (visibleOtherIds.includes(beforeId)) {
+            const pos = result.indexOf(beforeId);
+            if (pos !== -1) {
+              result.splice(pos + 1, 0, hid);
+              placed = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!placed) result.push(hid);
+    }
+    return normalizeDockOrder(result);
+  }
+
+  const SPRING_SHIFT_TRANSITION = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)';
+  const FLIP_SETTLE_TRANSITION = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)';
+
+  function applyReorderPreviewShifts(visibleOtherItems, dragW, insertIdx, startIdx) {
+    if (!Array.isArray(visibleOtherItems) || !visibleOtherItems.length) return;
+    const step = (Number(dragW) > 0 ? Number(dragW) : 40) + 6;
+    for (let i = 0; i < visibleOtherItems.length; i += 1) {
+      const el = visibleOtherItems[i]?.el;
+      if (!el) continue;
+      let shiftX = 0;
+      if (startIdx < 0) {
+        if (i < insertIdx) shiftX = -step;
+      } else if (insertIdx < startIdx) {
+        if (i >= insertIdx && i < startIdx) shiftX = step;
+      } else if (insertIdx > startIdx) {
+        if (i >= startIdx && i < insertIdx) shiftX = -step;
+      }
+      el.style.transition = SPRING_SHIFT_TRANSITION;
+      el.style.transform = shiftX !== 0 ? `translate3d(${shiftX.toFixed(1)}px, 0, 0)` : '';
+    }
+  }
+
+  function clearReorderPreviewShifts(visibleOtherItems) {
+    if (!Array.isArray(visibleOtherItems)) return;
+    for (const item of visibleOtherItems) {
+      const el = item?.el;
+      if (!el) continue;
+      el.style.transform = '';
+      el.style.transition = '';
+    }
+  }
+
+  function cancelFlipSettle(el) {
+    if (!el) return;
+    const prevTid = flipTimerByEl.get(el);
+    if (prevTid !== undefined) {
+      try {
+        clearTimeout(prevTid);
+      } catch {}
+      activeFlipTimers.delete(prevTid);
+      flipTimerByEl.delete(el);
+    }
+  }
+
+  function runFlipSettle(el, prevLeft, isToggleEl = false) {
+    if (!el || !Number.isFinite(prevLeft)) return;
+    cancelFlipSettle(el);
+    const newRect = el.getBoundingClientRect?.();
+    if (!newRect || !Number.isFinite(newRect.left)) return;
+    const deltaX = prevLeft - newRect.left;
+    if (Math.abs(deltaX) <= 0.5) return;
+    el.style.transition = 'none';
+    el.style.transform = `translate3d(${deltaX.toFixed(1)}px, 0, 0) scale(1.04)`;
+    try {
+      void el.offsetWidth;
+    } catch {}
+    el.style.transition = FLIP_SETTLE_TRANSITION;
+    el.style.transform = 'translate3d(0, 0, 0) scale(1)';
+    if (typeof setTimeout === 'function') {
+      const tid = setTimeout(() => {
+        activeFlipTimers.delete(tid);
+        if (flipTimerByEl.get(el) === tid) flipTimerByEl.delete(el);
+        if (!el) return;
+        if (isToggleEl) {
+          el.style.transition =
+            'transform 0.24s cubic-bezier(0.32, 0.72, 0, 1), box-shadow 0.22s ease, border-color 0.22s ease, opacity 0.2s ease, background 0.25s ease';
+          el.style.transform = 'scale(1)';
+        } else {
+          el.style.transition = '';
+          el.style.transform = '';
+        }
+      }, 260);
+      activeFlipTimers.add(tid);
+      flipTimerByEl.set(el, tid);
+    }
+  }
+
+  function bindDockedHorizontalDrag(id, el) {
+    if (!el || el.__agDockDragBound) return;
+    el.__agDockDragBound = true;
+
+    let dragging = false;
+    let moved = false;
+    let activePointerId = null;
+    let startX = 0;
+    let originRect = null;
+    let dragW = 0;
+    let slotsInfo = null;
+    let startIdx = 0;
+    let currentInsertIdx = 0;
+    let minDx = -24;
+    let maxDx = 24;
+    let prevBoxShadow = '';
+
+    const detach = () => {
+      try {
+        if (activePointerId !== null && el.hasPointerCapture?.(activePointerId)) {
+          el.releasePointerCapture?.(activePointerId);
+        }
+      } catch {}
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+
+    const onDown = (e) => {
+      if (e.button !== 0) return;
+      const container = el.parentElement;
+      if (!container) return;
+      const rect = el.getBoundingClientRect?.();
+      if (!rect) return;
+      slotsInfo = buildDockSlots(container, id);
+      if (!slotsInfo) return;
+
+      cancelFlipSettle(el);
+      dragging = true;
+      moved = false;
+      activePointerId = e.pointerId ?? null;
+      startX = e.clientX;
+      originRect = { left: rect.left, right: rect.right, top: rect.top, width: rect.width, height: rect.height };
+      dragW = rect.width || 40;
+      prevBoxShadow = el.style.boxShadow || '';
+
+      const idIdxInOrder = dockOrder.indexOf(id);
+      startIdx = slotsInfo.visibleOthers.filter((v) => dockOrder.indexOf(v.id) < idIdxInOrder).length;
+      currentInsertIdx = startIdx;
+
+      if (slotsInfo.visibleOthers.length > 0) {
+        const pad = Math.max(16, dragW * 0.55);
+        const boundLeft = Math.min(originRect.left, slotsInfo.groupLeft - pad);
+        const boundRight = Math.max(originRect.right, slotsInfo.groupRight + pad);
+        minDx = boundLeft - originRect.left;
+        maxDx = boundRight - originRect.right;
+      } else {
+        minDx = -24;
+        maxDx = 24;
+      }
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+    };
+
+    const onMove = (e) => {
+      if (!dragging) return;
+      if (activePointerId !== null && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
+      const dx = e.clientX - startX;
+      if (!moved) {
+        if (Math.abs(dx) <= 6) return;
+        moved = true;
+        el.__agSuppressClickUntil = Date.now() + 350;
+        try {
+          if (activePointerId !== null) el.setPointerCapture?.(activePointerId);
+        } catch {}
+        if (id === 'hud') desktopHud?.closePopover?.();
+        el.style.transition = 'none';
+        el.style.willChange = 'transform';
+        el.style.zIndex = '20';
+        el.style.boxShadow = detectDarkTheme()
+          ? '0 10px 24px -4px rgba(0, 0, 0, 0.45)'
+          : '0 10px 22px -4px rgba(15, 23, 42, 0.20)';
+      }
+
+      const clampedDx = Math.max(minDx, Math.min(maxDx, dx));
+      el.style.transform = `translate3d(${clampedDx.toFixed(1)}px, 0, 0) scale(1.05)`;
+
+      const dragCenterX = originRect.left + dragW / 2 + clampedDx;
+      let bestSlot = slotsInfo.slots[0];
+      let bestDist = Infinity;
+      for (const s of slotsInfo.slots) {
+        const dist = Math.abs(dragCenterX - s.gapX);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestSlot = s;
+        }
+      }
+      if (bestSlot) {
+        currentInsertIdx = bestSlot.insertIdxInVisible;
+        showDockIndicator(bestSlot.gapX, bestSlot.centerY);
+        applyReorderPreviewShifts(slotsInfo.visibleOthers, dragW, currentInsertIdx, startIdx);
+      }
+    };
+
+    const finish = (e, cancelled) => {
+      if (!dragging) return;
+      if (activePointerId !== null && e?.pointerId !== undefined && e.pointerId !== activePointerId) return;
+      dragging = false;
+      detach();
+      activePointerId = null;
+      hideDockIndicator();
+
+      const wasMoved = moved;
+      if (wasMoved) {
+        el.__agSuppressClickUntil = Date.now() + 350;
+      }
+      const visualRect = wasMoved ? el.getBoundingClientRect?.() : null;
+      const prevLeft = visualRect && Number.isFinite(visualRect.left) ? visualRect.left : null;
+
+      clearReorderPreviewShifts(slotsInfo?.visibleOthers);
+      el.style.transform = '';
+      el.style.transition = '';
+      el.style.zIndex = '';
+      el.style.willChange = '';
+      el.style.boxShadow = prevBoxShadow;
+
+      if (!cancelled && wasMoved && slotsInfo) {
+        const visibleOtherIds = slotsInfo.visibleOthers.map((v) => v.id);
+        const nextOrder = applyOrderWithMovedId(dockOrder, id, visibleOtherIds, currentInsertIdx);
+        if (nextOrder.join(',') !== dockOrder.join(',')) {
+          setDockOrder(nextOrder, true);
+          runFlipSettle(el, prevLeft, false);
+        }
+      }
+      moved = false;
+      slotsInfo = null;
+    };
+
+    const onUp = (e) => finish(e, false);
+    const onCancel = (e) => finish(e, true);
+
+    el.addEventListener('pointerdown', onDown);
+    removeDockDragListeners.push(() => {
+      detach();
+      el.removeEventListener('pointerdown', onDown);
+      el.__agDockDragBound = false;
+    });
+  }
+
+  function applyToggleDockLayout(dockInDom, containerEl, animate = false, restoreFloatingPos = true) {
     if (!toggleBtn) return;
     if (dockAnimTimer) {
       clearTimeout(dockAnimTimer);
       dockAnimTimer = null;
     }
-    if (dockInDom && hudHostEl && hudHostEl.parentElement) {
-      const parent = hudHostEl.parentElement;
-      if (toggleBtn.parentElement !== parent || toggleBtn.nextElementSibling !== hudHostEl) {
-        parent.insertBefore(toggleBtn, hudHostEl);
-      }
+    if (dockInDom && containerEl) {
       toggleBtn.style.position = 'relative';
       toggleBtn.style.left = 'auto';
       toggleBtn.style.top = 'auto';
@@ -845,14 +1361,50 @@
     isCurrentlyDockedInDom = false;
   }
 
-  function syncToggleDockState(animate = false) {
-    if (!toggleBtn) return;
-    const hudHost = hudVisible ? desktopHud?.getHostElement?.() || null : null;
-    if (toggleDocked && hudHost && hudHost.parentElement) {
-      applyToggleDockLayout(true, hudHost, animate);
-    } else if (isCurrentlyDockedInDom || !toggleBtn.isConnected) {
-      applyToggleDockLayout(false, null, false);
+  function syncDockOrder(animateToggle = false, restoreFloatingPos = true) {
+    const container = resolveDockContainer();
+    if (toggleBtn) {
+      if (toggleDocked && container) {
+        applyToggleDockLayout(true, container, animateToggle, restoreFloatingPos);
+      } else if (isCurrentlyDockedInDom || !toggleBtn.isConnected) {
+        applyToggleDockLayout(false, null, false, restoreFloatingPos);
+      }
     }
+    if (!container) return;
+
+    const navEl = navigatorEnabled ? desktopNavigator?.getTriggerElement?.() || null : null;
+    const hudEl = hudVisible ? desktopHud?.getHostElement?.() || null : null;
+    const dockedMap = {
+      nav: navEl && navEl.parentElement === container ? navEl : null,
+      toggle: toggleDocked && toggleBtn ? toggleBtn : null,
+      hud: hudEl && hudEl.parentElement === container ? hudEl : null,
+    };
+
+    const orderedEls = dockOrder.map((id) => dockedMap[id]).filter(Boolean);
+    const nativeAnchor = findNativeAnchor(container, [navEl, toggleBtn, hudEl].filter(Boolean));
+
+    const childEls = getElementChildren(container);
+    const anchorIdx = nativeAnchor ? childEls.indexOf(nativeAnchor) : childEls.length;
+    const agySlice = childEls.slice(0, anchorIdx).filter((el) => orderedEls.includes(el));
+    const sameParent = orderedEls.every((el) => el.parentElement === container);
+    const orderMatches =
+      sameParent &&
+      agySlice.length === orderedEls.length &&
+      orderedEls.every((el, idx) => agySlice[idx] === el) &&
+      (orderedEls.length === 0 || childEls[anchorIdx - 1] === orderedEls[orderedEls.length - 1]);
+
+    if (!orderMatches && typeof container.insertBefore === 'function') {
+      for (const el of orderedEls) {
+        container.insertBefore(el, nativeAnchor);
+      }
+    }
+
+    if (dockedMap.nav) bindDockedHorizontalDrag('nav', dockedMap.nav);
+    if (dockedMap.hud) bindDockedHorizontalDrag('hud', dockedMap.hud);
+  }
+
+  function syncToggleDockState(animate = false) {
+    syncDockOrder(animate);
   }
 
   function setHudVisible(enabled, persist = true) {
@@ -874,18 +1426,36 @@
     navigatorEnabled = Boolean(enabled);
     if (persist) savePref(STORAGE_KEYS.navigatorEnabled, navigatorEnabled ? '1' : '0');
     desktopNavigator?.setEnabled(navigatorEnabled);
+    syncDockOrder(false);
     updateToggleVisual();
   }
 
   function setToggleDocked(next, persist = true, animate = true) {
     toggleDocked = Boolean(next);
     if (persist) savePref(STORAGE_KEYS.docked, toggleDocked ? '1' : '0');
-    syncToggleDockState(animate);
+    syncDockOrder(animate);
+    updateToggleVisual();
+  }
+
+  function setDockOrder(next, persist = true) {
+    dockOrder = normalizeDockOrder(next);
+    if (persist) savePref(STORAGE_KEYS.dockOrder, JSON.stringify(dockOrder));
+    syncDockOrder(false);
+  }
+
+  function setUiTheme(next, persist = true) {
+    uiTheme = normalizeUiTheme(next);
+    if (persist) savePref(STORAGE_KEYS.uiTheme, uiTheme);
+    desktopHud?.setUiTheme?.(uiTheme);
+    desktopAnnotator?.setUiTheme?.(uiTheme);
+    desktopNavigator?.setUiTheme?.(uiTheme);
     updateToggleVisual();
   }
 
   window.__agZhSetLang = setLang;
   window.__agZhSetDocked = (next) => setToggleDocked(next, true, true);
+  window.__agZhSetDockOrder = (next) => setDockOrder(next, true);
+  window.__agZhSetUiTheme = (next) => setUiTheme(next);
   window.__agZhGetState = () => ({
     lang: currentLang,
     keepEnglishLabels,
@@ -893,6 +1463,8 @@
     annotatorEnabled,
     navigatorEnabled,
     toggleDocked,
+    dockOrder: [...dockOrder],
+    uiTheme,
     isCurrentlyDockedInDom,
     fingerprint: FINGERPRINT,
   });
@@ -912,10 +1484,12 @@
   let navSwitchTrackEl = null;
   let navSwitchKnobEl = null;
   let glassFilterSvg = null;
+  let dockSlotIndicator = null;
   let desktopHud = null;
   let desktopAnnotator = null;
   let desktopNavigator = null;
   let removeUiListeners = [];
+  let removeDockDragListeners = [];
 
   function shouldMountToggleUI() {
     // 排除 data: 首屏加载页与嵌入子 iframe，仅在真实顶层窗口挂载
@@ -1057,70 +1631,241 @@
     }
   }
 
-  // 真·透明水滴液态玻璃色板：超高透明度水滴本体 + 柔和银灰玻璃折射边框
-  function getAppleGlassTheme(isZh, isDark) {
-    const activeColor = isZh
-      ? isDark
-        ? '#64D2FF'
-        : '#0A7AFF'
-      : isDark
-        ? '#92C7AC'
-        : '#467A62';
+  // 5 套内置外观主题色板（mix 模式下拨片采用原版浓郁阿波罗 apollo）
+  function getAppleGlassTheme(isZh, isDark, themeName = uiTheme) {
+    const resolved = normalizeUiTheme(themeName) === 'mix' ? 'apollo' : normalizeUiTheme(themeName);
 
+    if (resolved === 'glass') {
+      const activeColor = isZh
+        ? isDark
+          ? '#64D2FF'
+          : '#0A7AFF'
+        : isDark
+          ? '#92C7AC'
+          : '#467A62';
+      if (isDark) {
+        return {
+          trackBg: 'linear-gradient(160deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.015) 55%, rgba(255, 255, 255, 0.05) 100%)',
+          trackBorder: 'rgba(186, 194, 206, 0.34)',
+          trackHoverBorder: 'rgba(216, 224, 236, 0.50)',
+          trackShadow:
+            '0 10px 28px -8px rgba(0, 0, 0, 0.48), 0 1px 3px rgba(0, 0, 0, 0.24), inset 0 1px 1.2px rgba(255, 255, 255, 0.34), inset 1px 0 1.2px rgba(255, 255, 255, 0.16), inset -1px -1px 2px rgba(140, 150, 166, 0.24), inset 0 0 8px rgba(255, 255, 255, 0.05)',
+          trackHoverShadow:
+            '0 14px 34px -8px rgba(0, 0, 0, 0.56), 0 2px 6px rgba(0, 0, 0, 0.28), inset 0 1px 1.5px rgba(255, 255, 255, 0.46), inset 1px 0 1.4px rgba(255, 255, 255, 0.22), inset -1px -1px 2px rgba(160, 170, 188, 0.30), inset 0 0 10px rgba(255, 255, 255, 0.08)',
+          thumbBg:
+            'linear-gradient(155deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.05) 55%, rgba(255, 255, 255, 0.14) 100%)',
+          thumbShadow:
+            '0 2px 6px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(210, 218, 230, 0.34), inset 0 1px 1px rgba(255, 255, 255, 0.48), inset 0 -1px 2px rgba(0, 0, 0, 0.18)',
+          activeText: activeColor,
+          inactiveText: 'rgba(235, 240, 248, 0.50)',
+          menuBg: 'linear-gradient(160deg, rgba(36, 40, 48, 0.38) 0%, rgba(24, 28, 36, 0.28) 100%)',
+          menuBorder: 'rgba(186, 194, 206, 0.32)',
+          menuShadow:
+            '0 18px 42px -8px rgba(0, 0, 0, 0.52), inset 0 1px 1.2px rgba(255, 255, 255, 0.26), inset 0 -1px 2px rgba(0, 0, 0, 0.22)',
+          menuText: 'rgba(255, 255, 255, 0.94)',
+          menuSubText: 'rgba(226, 232, 242, 0.56)',
+          menuHover: 'rgba(255, 255, 255, 0.11)',
+          divider: 'rgba(200, 208, 220, 0.16)',
+          switchOn: activeColor,
+          switchOff: 'rgba(130, 136, 148, 0.34)',
+          borderRadius: '9999px',
+          thumbRadius: '9999px',
+          borderWidth: '1px',
+        };
+      }
+      return {
+        trackBg: 'linear-gradient(160deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.04) 52%, rgba(240, 244, 250, 0.14) 100%)',
+        trackBorder: 'rgba(128, 136, 148, 0.34)',
+        trackHoverBorder: 'rgba(104, 114, 128, 0.48)',
+        trackShadow:
+          '0 8px 24px -6px rgba(30, 41, 59, 0.12), 0 2px 5px rgba(30, 41, 59, 0.05), inset 0 1.2px 1.6px rgba(255, 255, 255, 0.96), inset 1.2px 0 1.4px rgba(255, 255, 255, 0.72), inset -1.2px -1.2px 2.4px rgba(132, 140, 154, 0.28), inset 0 0 8px rgba(148, 158, 172, 0.10)',
+        trackHoverShadow:
+          '0 12px 30px -6px rgba(30, 41, 59, 0.16), 0 3px 8px rgba(30, 41, 59, 0.07), inset 0 1.2px 2px rgba(255, 255, 255, 1), inset 1.2px 0 1.6px rgba(255, 255, 255, 0.85), inset -1.2px -1.2px 2.6px rgba(120, 130, 146, 0.34), inset 0 0 10px rgba(148, 158, 172, 0.14)',
+        thumbBg:
+          'linear-gradient(155deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.16) 55%, rgba(255, 255, 255, 0.42) 100%)',
+        thumbShadow:
+          '0 2px 6px rgba(30, 41, 59, 0.09), 0 0 0 0.5px rgba(148, 156, 168, 0.30), inset 0 1px 1.2px rgba(255, 255, 255, 0.98), inset 0 -1px 2px rgba(132, 140, 154, 0.20)',
+        activeText: activeColor,
+        inactiveText: 'rgba(54, 60, 70, 0.48)',
+        menuBg: 'linear-gradient(160deg, rgba(255, 255, 255, 0.44) 0%, rgba(248, 250, 253, 0.24) 100%)',
+        menuBorder: 'rgba(134, 142, 154, 0.32)',
+        menuShadow:
+          '0 18px 42px -8px rgba(30, 41, 59, 0.15), 0 2px 8px rgba(30, 41, 59, 0.05), inset 0 1px 1.5px rgba(255, 255, 255, 0.95), inset 0 -1px 2px rgba(132, 140, 154, 0.18)',
+        menuText: 'rgba(24, 28, 34, 0.92)',
+        menuSubText: 'rgba(64, 70, 80, 0.54)',
+        menuHover: 'rgba(30, 41, 59, 0.06)',
+        divider: 'rgba(120, 128, 140, 0.18)',
+        switchOn: activeColor,
+        switchOff: 'rgba(130, 138, 150, 0.26)',
+        borderRadius: '9999px',
+        thumbRadius: '9999px',
+        borderWidth: '1px',
+      };
+    }
+
+    if (resolved === 'mint') {
+      if (isDark) {
+        return {
+          trackBg: 'linear-gradient(160deg, #19322C 0%, #132622 100%)',
+          trackBorder: '#7EC5A9',
+          trackHoverBorder: '#F27B5E',
+          trackShadow: '0 2px 0 rgba(8, 20, 17, 0.62), 0 8px 20px -6px rgba(0, 0, 0, 0.48)',
+          trackHoverShadow: '0 3px 0 rgba(242, 123, 94, 0.34), 0 12px 26px -6px rgba(0, 0, 0, 0.56)',
+          thumbBg: isZh
+            ? 'linear-gradient(160deg, #5AA08E 0%, #4F8C7C 100%)'
+            : 'linear-gradient(160deg, #F27B5E 0%, #D8573A 100%)',
+          thumbShadow: '0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 2px 6px rgba(0, 0, 0, 0.36)',
+          activeText: '#F6F2DF',
+          inactiveText: 'rgba(246, 242, 223, 0.72)',
+          menuBg: 'linear-gradient(165deg, #19322C 0%, #132622 100%)',
+          menuBorder: '#7EC5A9',
+          menuShadow: '0 18px 42px -8px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(126, 197, 169, 0.16)',
+          menuText: '#F6F2DF',
+          menuSubText: 'rgba(126, 197, 169, 0.85)',
+          menuHover: 'rgba(126, 197, 169, 0.14)',
+          divider: 'rgba(126, 197, 169, 0.24)',
+          switchOn: '#7EC5A9',
+          switchOff: 'rgba(246, 242, 223, 0.22)',
+          borderRadius: '9999px',
+          thumbRadius: '9999px',
+          borderWidth: '1.5px',
+        };
+      }
+      return {
+        trackBg: 'linear-gradient(160deg, #FAF6E6 0%, #F6F2DF 100%)',
+        trackBorder: '#234A42',
+        trackHoverBorder: '#D8573A',
+        trackShadow: '0 2px 0 rgba(35, 74, 66, 0.34), 0 6px 16px -4px rgba(29, 59, 53, 0.14)',
+        trackHoverShadow: '0 3px 0 rgba(216, 87, 58, 0.30), 0 10px 22px -4px rgba(29, 59, 53, 0.18)',
+        thumbBg: isZh
+          ? 'linear-gradient(160deg, #5BA08E 0%, #4F8C7C 100%)'
+          : 'linear-gradient(160deg, #E2694C 0%, #D8573A 100%)',
+        thumbShadow: '0 1px 0 rgba(255, 255, 255, 0.28) inset, 0 2px 5px rgba(29, 59, 53, 0.26)',
+        activeText: '#FAF6E6',
+        inactiveText: '#1D3B35',
+        menuBg: 'linear-gradient(165deg, #FAF6E6 0%, #F6F2DF 100%)',
+        menuBorder: '#234A42',
+        menuShadow: '0 10px 0 -4px rgba(126, 197, 169, 0.45), 0 18px 38px -8px rgba(29, 59, 53, 0.22)',
+        menuText: '#1D3B35',
+        menuSubText: 'rgba(29, 59, 53, 0.64)',
+        menuHover: 'rgba(79, 140, 124, 0.12)',
+        divider: 'rgba(35, 74, 66, 0.22)',
+        switchOn: '#4F8C7C',
+        switchOff: 'rgba(29, 59, 53, 0.22)',
+        borderRadius: '9999px',
+        thumbRadius: '9999px',
+        borderWidth: '1.5px',
+      };
+    }
+
+    if (resolved === 'sky') {
+      if (isDark) {
+        return {
+          trackBg: 'linear-gradient(160deg, #18303D 0%, #13242E 100%)',
+          trackBorder: '#C98449',
+          trackHoverBorder: '#F06449',
+          trackShadow: '0 2px 0 rgba(10, 22, 30, 0.58), 0 8px 20px -6px rgba(0, 0, 0, 0.48)',
+          trackHoverShadow: '0 3px 0 rgba(240, 100, 73, 0.34), 0 12px 26px -6px rgba(0, 0, 0, 0.56)',
+          thumbBg: isZh
+            ? 'linear-gradient(160deg, #4A92C2 0%, #2B78A9 100%)'
+            : 'linear-gradient(160deg, #F06449 0%, #DD4F22 100%)',
+          thumbShadow: '0 1px 0 rgba(255, 255, 255, 0.24) inset, 0 2px 6px rgba(0, 0, 0, 0.36)',
+          activeText: '#FAF5E8',
+          inactiveText: 'rgba(250, 245, 232, 0.72)',
+          menuBg: 'linear-gradient(165deg, #18303D 0%, #13242E 100%)',
+          menuBorder: '#C98449',
+          menuShadow: '0 18px 42px -8px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(127, 181, 216, 0.16)',
+          menuText: '#FAF5E8',
+          menuSubText: 'rgba(127, 181, 216, 0.85)',
+          menuHover: 'rgba(127, 181, 216, 0.14)',
+          divider: 'rgba(201, 132, 73, 0.26)',
+          switchOn: '#7FB5D8',
+          switchOff: 'rgba(250, 245, 232, 0.22)',
+          borderRadius: '9999px',
+          thumbRadius: '9999px',
+          borderWidth: '1.5px',
+        };
+      }
+      return {
+        trackBg: 'linear-gradient(160deg, #FBF7EC 0%, #FAF5E8 100%)',
+        trackBorder: '#B8733B',
+        trackHoverBorder: '#DD4F22',
+        trackShadow: '0 2px 0 rgba(184, 115, 59, 0.34), 0 6px 16px -4px rgba(28, 58, 78, 0.14)',
+        trackHoverShadow: '0 3px 0 rgba(221, 79, 34, 0.30), 0 10px 22px -4px rgba(28, 58, 78, 0.18)',
+        thumbBg: isZh
+          ? 'linear-gradient(160deg, #3A88BA 0%, #2B78A9 100%)'
+          : 'linear-gradient(160deg, #E86238 0%, #DD4F22 100%)',
+        thumbShadow: '0 1px 0 rgba(255, 255, 255, 0.28) inset, 0 2px 5px rgba(28, 58, 78, 0.26)',
+        activeText: '#FBF7EC',
+        inactiveText: '#1C3A4E',
+        menuBg: 'linear-gradient(165deg, #FBF7EC 0%, #FAF5E8 100%)',
+        menuBorder: '#B8733B',
+        menuShadow: '0 10px 0 -4px rgba(127, 181, 216, 0.44), 0 18px 38px -8px rgba(28, 58, 78, 0.22)',
+        menuText: '#1C3A4E',
+        menuSubText: 'rgba(28, 58, 78, 0.62)',
+        menuHover: 'rgba(43, 120, 169, 0.10)',
+        divider: 'rgba(184, 115, 59, 0.24)',
+        switchOn: '#2B78A9',
+        switchOff: 'rgba(28, 58, 78, 0.22)',
+        borderRadius: '9999px',
+        thumbRadius: '9999px',
+        borderWidth: '1.5px',
+      };
+    }
+
+    // 默认 & 'apollo'：原版浓郁阿波罗控制台
     if (isDark) {
       return {
-        // 深色下极透清澈水滴 + 柔灰银玻璃边
-        trackBg: 'linear-gradient(160deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.015) 55%, rgba(255, 255, 255, 0.05) 100%)',
-        trackBorder: 'rgba(186, 194, 206, 0.34)',
-        trackHoverBorder: 'rgba(216, 224, 236, 0.50)',
-        trackShadow:
-          '0 10px 28px -8px rgba(0, 0, 0, 0.48), 0 1px 3px rgba(0, 0, 0, 0.24), inset 0 1px 1.2px rgba(255, 255, 255, 0.34), inset 1px 0 1.2px rgba(255, 255, 255, 0.16), inset -1px -1px 2px rgba(140, 150, 166, 0.24), inset 0 0 8px rgba(255, 255, 255, 0.05)',
-        trackHoverShadow:
-          '0 14px 34px -8px rgba(0, 0, 0, 0.56), 0 2px 6px rgba(0, 0, 0, 0.28), inset 0 1px 1.5px rgba(255, 255, 255, 0.46), inset 1px 0 1.4px rgba(255, 255, 255, 0.22), inset -1px -1px 2px rgba(160, 170, 188, 0.30), inset 0 0 10px rgba(255, 255, 255, 0.08)',
-        thumbBg:
-          'linear-gradient(155deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.05) 55%, rgba(255, 255, 255, 0.14) 100%)',
-        thumbShadow:
-          '0 2px 6px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(210, 218, 230, 0.34), inset 0 1px 1px rgba(255, 255, 255, 0.48), inset 0 -1px 2px rgba(0, 0, 0, 0.18)',
-        activeText: activeColor,
-        inactiveText: 'rgba(235, 240, 248, 0.50)',
-        menuBg: 'linear-gradient(160deg, rgba(36, 40, 48, 0.38) 0%, rgba(24, 28, 36, 0.28) 100%)',
-        menuBorder: 'rgba(186, 194, 206, 0.32)',
-        menuShadow:
-          '0 18px 42px -8px rgba(0, 0, 0, 0.52), inset 0 1px 1.2px rgba(255, 255, 255, 0.26), inset 0 -1px 2px rgba(0, 0, 0, 0.22)',
-        menuText: 'rgba(255, 255, 255, 0.94)',
-        menuSubText: 'rgba(226, 232, 242, 0.56)',
-        menuHover: 'rgba(255, 255, 255, 0.11)',
-        divider: 'rgba(200, 208, 220, 0.16)',
-        switchOn: activeColor,
-        switchOff: 'rgba(130, 136, 148, 0.34)',
+        trackBg: 'linear-gradient(160deg, #232D30 0%, #192124 100%)',
+        trackBorder: 'rgba(108, 232, 164, 0.44)',
+        trackHoverBorder: 'rgba(108, 232, 164, 0.72)',
+        trackShadow: '0 2px 0 rgba(12, 18, 20, 0.68), 0 8px 20px -6px rgba(0, 0, 0, 0.50)',
+        trackHoverShadow: '0 3px 0 rgba(12, 18, 20, 0.76), 0 12px 26px -6px rgba(0, 0, 0, 0.58)',
+        thumbBg: isZh
+          ? 'linear-gradient(160deg, #357EA8 0%, #2D6E96 100%)'
+          : 'linear-gradient(160deg, #E07B53 0%, #D46B43 100%)',
+        thumbShadow: '0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 2px 6px rgba(0, 0, 0, 0.40)',
+        activeText: '#F6F2E4',
+        inactiveText: 'rgba(108, 232, 164, 0.76)',
+        menuBg: 'linear-gradient(165deg, #232D30 0%, #192124 100%)',
+        menuBorder: 'rgba(108, 232, 164, 0.44)',
+        menuShadow: '0 18px 42px -8px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(108, 232, 164, 0.12)',
+        menuText: '#F6F2E4',
+        menuSubText: 'rgba(108, 232, 164, 0.78)',
+        menuHover: 'rgba(108, 232, 164, 0.14)',
+        divider: 'rgba(108, 232, 164, 0.22)',
+        switchOn: '#6CE8A4',
+        switchOff: 'rgba(255, 255, 255, 0.20)',
+        borderRadius: '9px',
+        thumbRadius: '7px',
+        borderWidth: '1.5px',
       };
     }
 
     return {
-      // 浅色下真水滴超高透明本体 + 细腻灰银折射边框（在白底与彩色背景上都有通透立体的水滴边缘）
-      trackBg: 'linear-gradient(160deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.04) 52%, rgba(240, 244, 250, 0.14) 100%)',
-      trackBorder: 'rgba(128, 136, 148, 0.34)',
-      trackHoverBorder: 'rgba(104, 114, 128, 0.48)',
-      trackShadow:
-        '0 8px 24px -6px rgba(30, 41, 59, 0.12), 0 2px 5px rgba(30, 41, 59, 0.05), inset 0 1.2px 1.6px rgba(255, 255, 255, 0.96), inset 1.2px 0 1.4px rgba(255, 255, 255, 0.72), inset -1.2px -1.2px 2.4px rgba(132, 140, 154, 0.28), inset 0 0 8px rgba(148, 158, 172, 0.10)',
-      trackHoverShadow:
-        '0 12px 30px -6px rgba(30, 41, 59, 0.16), 0 3px 8px rgba(30, 41, 59, 0.07), inset 0 1.2px 2px rgba(255, 255, 255, 1), inset 1.2px 0 1.6px rgba(255, 255, 255, 0.85), inset -1.2px -1.2px 2.6px rgba(120, 130, 146, 0.34), inset 0 0 10px rgba(148, 158, 172, 0.14)',
-      thumbBg:
-        'linear-gradient(155deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.16) 55%, rgba(255, 255, 255, 0.42) 100%)',
-      thumbShadow:
-        '0 2px 6px rgba(30, 41, 59, 0.09), 0 0 0 0.5px rgba(148, 156, 168, 0.30), inset 0 1px 1.2px rgba(255, 255, 255, 0.98), inset 0 -1px 2px rgba(132, 140, 154, 0.20)',
-      activeText: activeColor,
-      inactiveText: 'rgba(54, 60, 70, 0.48)',
-      menuBg: 'linear-gradient(160deg, rgba(255, 255, 255, 0.44) 0%, rgba(248, 250, 253, 0.24) 100%)',
-      menuBorder: 'rgba(134, 142, 154, 0.32)',
-      menuShadow:
-        '0 18px 42px -8px rgba(30, 41, 59, 0.15), 0 2px 8px rgba(30, 41, 59, 0.05), inset 0 1px 1.5px rgba(255, 255, 255, 0.95), inset 0 -1px 2px rgba(132, 140, 154, 0.18)',
-      menuText: 'rgba(24, 28, 34, 0.92)',
-      menuSubText: 'rgba(64, 70, 80, 0.54)',
-      menuHover: 'rgba(30, 41, 59, 0.06)',
-      divider: 'rgba(120, 128, 140, 0.18)',
-      switchOn: activeColor,
-      switchOff: 'rgba(130, 138, 150, 0.26)',
+      trackBg: 'linear-gradient(180deg, #E2A946 0%, #D79C3B 100%)',
+      trackBorder: '#3C3A34',
+      trackHoverBorder: '#232D30',
+      trackShadow: '0 2px 0 #3C3A34, 0 6px 16px -4px rgba(35, 45, 48, 0.20)',
+      trackHoverShadow: '0 3px 0 #232D30, 0 10px 22px -4px rgba(35, 45, 48, 0.26)',
+      thumbBg: isZh
+        ? 'linear-gradient(160deg, #357EA8 0%, #2D6E96 100%)'
+        : 'linear-gradient(160deg, #E07B53 0%, #D46B43 100%)',
+      thumbShadow: '0 1px 0 rgba(255, 255, 255, 0.26) inset, 0 2px 5px rgba(35, 45, 48, 0.32)',
+      activeText: '#F6F2E4',
+      inactiveText: '#232D30',
+      menuBg: 'linear-gradient(165deg, #EBE6D8 0%, #D7D2C4 100%)',
+      menuBorder: '#3C3A34',
+      menuShadow: '0 8px 0 -3px rgba(60, 58, 52, 0.34), 0 18px 38px -8px rgba(35, 45, 48, 0.28)',
+      menuText: '#232D30',
+      menuSubText: 'rgba(35, 45, 48, 0.64)',
+      menuHover: 'rgba(45, 110, 150, 0.12)',
+      divider: 'rgba(60, 58, 52, 0.24)',
+      switchOn: '#2D6E96',
+      switchOff: 'rgba(60, 58, 52, 0.26)',
+      borderRadius: '9px',
+      thumbRadius: '7px',
+      borderWidth: '1.5px',
     };
   }
 
@@ -1135,6 +1880,8 @@
       : 'English（单击平滑切换中文｜右键或双击打开设置｜按住拖动）';
     toggleBtn.style.background = theme.trackBg;
     toggleBtn.style.borderColor = theme.trackBorder;
+    toggleBtn.style.borderWidth = theme.borderWidth || '1.5px';
+    toggleBtn.style.borderRadius = theme.borderRadius || '9px';
     toggleBtn.style.boxShadow = theme.trackShadow;
     toggleBtn.__agRestShadow = theme.trackShadow;
     toggleBtn.__agHoverShadow = theme.trackHoverShadow;
@@ -1144,6 +1891,7 @@
     if (toggleThumb) {
       toggleThumb.style.background = theme.thumbBg;
       toggleThumb.style.boxShadow = theme.thumbShadow;
+      toggleThumb.style.borderRadius = theme.thumbRadius || '7px';
       toggleThumb.style.transform = isZh ? 'translateX(0px)' : 'translateX(32px)';
     }
 
@@ -1195,6 +1943,12 @@
         navSwitchTrackEl.style.background = navigatorEnabled ? theme.switchOn : theme.switchOff;
         navSwitchKnobEl.style.transform = navigatorEnabled ? 'translateX(12px)' : 'translateX(0px)';
       }
+
+      const themeBadge = menuEl.querySelector('[data-ag-opt="ui-theme-label"]');
+      if (themeBadge) {
+        themeBadge.textContent = `${UI_THEME_LABELS[uiTheme] || UI_THEME_LABELS.mix} ↻`;
+        themeBadge.style.color = theme.menuSubText;
+      }
     }
   }
 
@@ -1213,7 +1967,7 @@
     const rect = toggleBtn.getBoundingClientRect();
     menuEl.style.display = 'block';
     const menuW = 228;
-    const menuH = isDesktopChatTopWindow() ? 196 : 128;
+    const menuH = isDesktopChatTopWindow() ? 230 : 162;
     let left = rect.right - menuW;
     let top = rect.top - menuH - 10;
     if (left < 8) left = 8;
@@ -1262,8 +2016,9 @@
       width: '71px',
       height: '30px',
       padding: '2.5px',
-      border: '1px solid rgba(128, 136, 148, 0.34)',
-      borderRadius: '9999px',
+      border: '1.5px solid #3C3A34',
+      borderWidth: '1.5px',
+      borderRadius: '9px',
       backdropFilter: liquidBackdrop,
       WebkitBackdropFilter: liquidBackdrop,
       display: 'inline-flex',
@@ -1288,7 +2043,7 @@
       left: '2.5px',
       width: '32px',
       height: '23px',
-      borderRadius: '9999px',
+      borderRadius: '7px',
       pointerEvents: 'none',
       transition: 'transform 0.34s cubic-bezier(0.32, 0.72, 0, 1), background 0.25s ease, box-shadow 0.25s ease',
     });
@@ -1656,6 +2411,51 @@
       setNavigatorEnabled(!navigatorEnabled);
     });
 
+    const themeRow = document.createElement('button');
+    themeRow.type = 'button';
+    themeRow.setAttribute('data-ag-zh-ui', '1');
+    themeRow.setAttribute('data-ag-menu-row', '1');
+    themeRow.setAttribute('data-ag-opt', 'ui-theme');
+    Object.assign(themeRow.style, {
+      width: '100%',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '8px',
+      padding: '7px 10px',
+      border: 'none',
+      borderRadius: '9px',
+      background: 'transparent',
+      cursor: 'pointer',
+      fontSize: '12.5px',
+      fontWeight: '450',
+      userSelect: 'none',
+      transition: 'background 0.14s ease',
+    });
+    const themeLabel = document.createElement('span');
+    themeLabel.textContent = '外观主题';
+    const themeBadge = document.createElement('span');
+    themeBadge.setAttribute('data-ag-zh-ui', '1');
+    themeBadge.setAttribute('data-ag-opt', 'ui-theme-label');
+    Object.assign(themeBadge.style, {
+      fontSize: '11.5px',
+      fontWeight: '500',
+      whiteSpace: 'nowrap',
+    });
+    themeRow.appendChild(themeLabel);
+    themeRow.appendChild(themeBadge);
+    themeRow.addEventListener('mouseenter', () => {
+      themeRow.style.background = menu.__agHoverBg || 'rgba(15, 23, 42, 0.055)';
+    });
+    themeRow.addEventListener('mouseleave', () => {
+      themeRow.style.background = 'transparent';
+    });
+    themeRow.addEventListener('click', () => {
+      const idx = UI_THEMES.indexOf(uiTheme);
+      const next = UI_THEMES[(idx + 1) % UI_THEMES.length];
+      setUiTheme(next);
+    });
+
     menu.appendChild(toggleRow);
     menu.appendChild(divider);
     menu.appendChild(optRow);
@@ -1664,60 +2464,69 @@
       menu.appendChild(annotRow);
       menu.appendChild(navRow);
     }
+    menu.appendChild(themeRow);
 
-    // 拖拽、磁吸停靠与单击逻辑（window 级指针追踪 + 纯 GPU translate3d 零回流拖曳 + 脱扣后防回吸）
+    // 拖拽、磁吸停靠与单击逻辑（window 级指针追踪 + 纯 GPU translate3d 零回流拖曳 + 底栏多槽位换位与脱扣）
     const BTN_REST_TRANSITION =
       'transform 0.24s cubic-bezier(0.32, 0.72, 0, 1), box-shadow 0.22s ease, border-color 0.22s ease, opacity 0.2s ease, background 0.25s ease';
     const BREAKAWAY_DIST = 12;
-    const SNAP_PROXIMITY_X = 38;
-    const SNAP_PROXIMITY_Y = 30;
     let dragging = false;
     let moved = false;
     let startedDocked = false;
+    let dockReorderMode = false;
+    let startedDockedSlotIdx = 0;
+    let dockInsertIdx = 0;
+    let dockMinDx = -48;
+    let dockMaxDx = 48;
     let snapCandidate = false;
+    let snapSlotChoice = null;
     let suppressSnapUntilExit = false;
     let activePointerId = null;
-    let cachedHudRect = null;
+    let cachedDockSlots = null;
     let cachedDarkTheme = false;
     let startX = 0;
     let startY = 0;
     let originLeft = 0;
     let originTop = 0;
+    let originWidth = 71;
     let dragLeft = 0;
     let dragTop = 0;
     let clickTimer = null;
     let restoreTransitionTimer = null;
 
-    function readHudAnchorRect() {
-      if (!hudVisible) return null;
-      const hudHost = desktopHud?.getHostElement?.();
-      if (!hudHost || !hudHost.isConnected) return null;
-      const hudRect = hudHost.getBoundingClientRect?.();
-      if (!hudRect || hudRect.width <= 0 || hudRect.height <= 0) return null;
-      return {
-        left: hudRect.left,
-        top: hudRect.top,
-        right: hudRect.right,
-        bottom: hudRect.bottom,
-        width: hudRect.width,
-        height: hudRect.height,
-      };
+    function pickBestDockSlot(dragCenterX, slotsInfo) {
+      if (!slotsInfo?.slots?.length) return null;
+      let best = slotsInfo.slots[0];
+      let bestDist = Infinity;
+      for (const s of slotsInfo.slots) {
+        const d = Math.abs(dragCenterX - s.gapX);
+        if (d < bestDist) {
+          bestDist = d;
+          best = s;
+        }
+      }
+      return best;
     }
 
-    function computeSnapZone(rawLeft, rawTop, hudRect) {
-      if (!hudRect) return null;
-      const slotLeft = hudRect.left - 77;
-      const slotTop = hudRect.top;
-      const nearSlot =
-        Math.abs(rawLeft - slotLeft) <= SNAP_PROXIMITY_X &&
-        Math.abs(rawTop - slotTop) <= SNAP_PROXIMITY_Y;
-      const nearHudBody =
-        rawLeft + 71 >= hudRect.left - 24 &&
-        rawLeft <= hudRect.right + 12 &&
-        rawTop + 30 >= hudRect.top - 22 &&
-        rawTop <= hudRect.bottom + 22;
-      if (!nearSlot && !nearHudBody) return null;
-      return { slotLeft, slotTop };
+    function computeSnapSlotForFloating(rawLeft, rawTop, slotsInfo) {
+      if (!slotsInfo?.slots?.length) return null;
+      const dragCenterX = rawLeft + 35.5;
+      const dragCenterY = rawTop + 15;
+      if (slotsInfo.visibleOthers.length > 0) {
+        const nearVert = Math.abs(dragCenterY - slotsInfo.centerY) <= 34;
+        const nearHoriz =
+          dragCenterX >= slotsInfo.groupLeft - 48 && dragCenterX <= slotsInfo.groupRight + 48;
+        if (!nearVert || !nearHoriz) return null;
+        return pickBestDockSlot(dragCenterX, slotsInfo);
+      }
+      const s0 = slotsInfo.slots[0];
+      if (
+        Math.abs(dragCenterY - s0.centerY) <= 34 &&
+        Math.abs(dragCenterX - (s0.slotLeft + 35.5)) <= 48
+      ) {
+        return s0;
+      }
+      return null;
     }
 
     function detachWindowDragListeners() {
@@ -1770,10 +2579,13 @@
       dragging = true;
       moved = false;
       startedDocked = isCurrentlyDockedInDom;
+      dockReorderMode = false;
       snapCandidate = false;
+      snapSlotChoice = null;
       suppressSnapUntilExit = startedDocked;
       activePointerId = e.pointerId;
-      cachedHudRect = readHudAnchorRect();
+      const container = resolveDockContainer();
+      cachedDockSlots = container ? buildDockSlots(container, 'toggle') : null;
       cachedDarkTheme = detectDarkTheme();
       btn.style.willChange = 'transform';
       btn.style.transform = 'scale(0.97)';
@@ -1782,8 +2594,26 @@
       startY = e.clientY;
       originLeft = rect.left;
       originTop = rect.top;
+      originWidth = rect.width || 71;
       dragLeft = originLeft;
       dragTop = originTop;
+
+      if (startedDocked && cachedDockSlots) {
+        const idxInOrder = dockOrder.indexOf('toggle');
+        startedDockedSlotIdx = cachedDockSlots.visibleOthers.filter((v) => dockOrder.indexOf(v.id) < idxInOrder).length;
+        dockInsertIdx = startedDockedSlotIdx;
+        if (cachedDockSlots.visibleOthers.length > 0) {
+          const pad = Math.max(16, originWidth * 0.55);
+          const boundLeft = Math.min(originLeft, cachedDockSlots.groupLeft - pad);
+          const boundRight = Math.max(originLeft + originWidth, cachedDockSlots.groupRight + pad);
+          dockMinDx = boundLeft - originLeft;
+          dockMaxDx = boundRight - (originLeft + originWidth);
+        } else {
+          dockMinDx = -48;
+          dockMaxDx = 48;
+        }
+      }
+
       try {
         btn.setPointerCapture?.(e.pointerId);
       } catch {}
@@ -1803,17 +2633,54 @@
           closeMenu();
           btn.style.transition = 'none';
         }
-        if (dist <= BREAKAWAY_DIST) {
+        const dragCenterX = originLeft + originWidth / 2 + dx;
+        const inHorizRange =
+          cachedDockSlots && cachedDockSlots.visibleOthers.length > 0
+            ? dragCenterX >= cachedDockSlots.groupLeft - 48 && dragCenterX <= cachedDockSlots.groupRight + 48
+            : Math.abs(dx) <= 48;
+        const inVertRange = Math.abs(dy) <= 26;
+
+        if (inVertRange && inHorizRange) {
+          if (!dockReorderMode && Math.abs(dx) > 6) {
+            dockReorderMode = true;
+            moved = true;
+            btn.style.zIndex = '20';
+            btn.style.boxShadow = cachedDarkTheme
+              ? '0 10px 24px -4px rgba(0, 0, 0, 0.48)'
+              : '0 10px 22px -4px rgba(15, 23, 42, 0.22)';
+          }
+          if (dockReorderMode) {
+            const clampedDx = Math.max(dockMinDx, Math.min(dockMaxDx, dx));
+            btn.style.transform = `translate3d(${clampedDx.toFixed(1)}px, 0, 0) scale(1.05)`;
+            const slot = pickBestDockSlot(originLeft + originWidth / 2 + clampedDx, cachedDockSlots);
+            if (slot) {
+              dockInsertIdx = slot.insertIdxInVisible;
+              showDockIndicator(slot.gapX, slot.centerY);
+              applyReorderPreviewShifts(cachedDockSlots.visibleOthers, originWidth, dockInsertIdx, startedDockedSlotIdx);
+            }
+            return;
+          }
           // 磁吸未脱扣前的零延迟轻柔弹性反馈
           btn.style.transform = `translate3d(${(dx * 0.28).toFixed(1)}px, ${(dy * 0.28).toFixed(1)}px, 0) scale(0.98)`;
           if (dist > 6) moved = true;
           return;
         }
-        // 超过拉离阈值：瞬时丝滑脱扣，切回 1:1 GPU 跟随（离开吸附区前不再回吸）
+
+        if (dist <= BREAKAWAY_DIST) {
+          btn.style.transform = `translate3d(${(dx * 0.28).toFixed(1)}px, ${(dy * 0.28).toFixed(1)}px, 0) scale(0.98)`;
+          if (dist > 6) moved = true;
+          return;
+        }
+
+        // 超过纵向/横向范围阈值：清理底栏预览位移与光条，瞬时丝滑脱扣为自由悬浮
+        dockReorderMode = false;
+        clearReorderPreviewShifts(cachedDockSlots?.visibleOthers);
+        hideDockIndicator();
+        if (btn.__agRestShadow) btn.style.boxShadow = btn.__agRestShadow;
         moved = true;
         toggleDocked = false;
         savePref(STORAGE_KEYS.docked, '0');
-        applyToggleDockLayout(false, null, false, false);
+        syncDockOrder(false, false);
         try {
           if (e.pointerId !== undefined) btn.setPointerCapture?.(e.pointerId);
         } catch {}
@@ -1827,8 +2694,8 @@
         dragLeft = detached.left;
         dragTop = detached.top;
         btn.style.transform = `translate3d(${(dragLeft - originLeft).toFixed(1)}px, ${(dragTop - originTop).toFixed(1)}px, 0) scale(1.02)`;
-        // 脱扣后底栏右侧布局可能微调，刷新一次吸附锚点
-        cachedHudRect = readHudAnchorRect();
+        const freshContainer = resolveDockContainer();
+        cachedDockSlots = freshContainer ? buildDockSlots(freshContainer, 'toggle') : null;
         return;
       }
 
@@ -1843,10 +2710,13 @@
       }
       if (moved) {
         const clamped = clampPosition(originLeft + dx, originTop + dy, 71, 30);
-        const snap = computeSnapZone(clamped.left, clamped.top, cachedHudRect);
+        const snap = computeSnapSlotForFloating(clamped.left, clamped.top, cachedDockSlots);
         if (suppressSnapUntilExit) {
           if (!snap) suppressSnapUntilExit = false;
           snapCandidate = false;
+          snapSlotChoice = null;
+          hideDockIndicator();
+          clearReorderPreviewShifts(cachedDockSlots?.visibleOthers);
           desktopHud?.setSnapPreview?.(false);
           dragLeft = clamped.left;
           dragTop = clamped.top;
@@ -1854,8 +2724,13 @@
           btn.style.transform = `translate3d(${(dragLeft - originLeft).toFixed(1)}px, ${(dragTop - originTop).toFixed(1)}px, 0) scale(1.02)`;
         } else if (snap) {
           snapCandidate = true;
-          desktopHud?.setSnapPreview?.(true);
-          // 柔和磁吸牵引（向停靠槽位偏移 32%）
+          snapSlotChoice = snap;
+          showDockIndicator(snap.gapX, snap.centerY);
+          applyReorderPreviewShifts(cachedDockSlots?.visibleOthers, 71, snap.insertIdxInVisible, -1);
+          if (hudVisible && desktopHud?.getHostElement?.()) {
+            desktopHud?.setSnapPreview?.(true);
+          }
+          // 柔和磁吸牵引（向目标停靠槽位偏移 32%）
           const pulled = clampPosition(
             clamped.left + (snap.slotLeft - clamped.left) * 0.32,
             clamped.top + (snap.slotTop - clamped.top) * 0.32,
@@ -1868,6 +2743,9 @@
           btn.style.transform = `translate3d(${(dragLeft - originLeft).toFixed(1)}px, ${(dragTop - originTop).toFixed(1)}px, 0) scale(0.98)`;
         } else {
           snapCandidate = false;
+          snapSlotChoice = null;
+          hideDockIndicator();
+          clearReorderPreviewShifts(cachedDockSlots?.visibleOthers);
           desktopHud?.setSnapPreview?.(false);
           dragLeft = clamped.left;
           dragTop = clamped.top;
@@ -1881,28 +2759,62 @@
       if (activePointerId !== null && e?.pointerId !== undefined && e.pointerId !== activePointerId) return;
       dragging = false;
       activePointerId = null;
-      cachedHudRect = null;
       suppressSnapUntilExit = false;
       detachWindowDragListeners();
+      hideDockIndicator();
       desktopHud?.setSnapPreview?.(false);
       btn.style.willChange = '';
       if (btn.__agRestBorder) btn.style.borderColor = btn.__agRestBorder;
+      if (btn.__agRestShadow) btn.style.boxShadow = btn.__agRestShadow;
       try {
         if (e?.pointerId !== undefined) btn.releasePointerCapture?.(e.pointerId);
       } catch {}
+
+      const slotsSnapshot = cachedDockSlots;
+      cachedDockSlots = null;
+      const visualRect = moved ? btn.getBoundingClientRect?.() : null;
+      const prevLeft = visualRect && Number.isFinite(visualRect.left) ? visualRect.left : null;
+      clearReorderPreviewShifts(slotsSnapshot?.visibleOthers);
+
       if (startedDocked && isCurrentlyDockedInDom) {
-        // 未拉脱，优雅弹回停靠原位
+        const wasReorder = dockReorderMode;
+        dockReorderMode = false;
+        btn.style.zIndex = '2';
+        if (!cancelled && wasReorder && slotsSnapshot) {
+          const visibleOtherIds = slotsSnapshot.visibleOthers.map((v) => v.id);
+          const nextOrder = applyOrderWithMovedId(dockOrder, 'toggle', visibleOtherIds, dockInsertIdx);
+          if (nextOrder.join(',') !== dockOrder.join(',')) {
+            btn.style.transition = '';
+            btn.style.transform = 'scale(1)';
+            setDockOrder(nextOrder, true);
+            runFlipSettle(btn, prevLeft, true);
+            return;
+          }
+        }
+        // 未换位或取消，优雅弹回停靠原位
         btn.style.transition = BTN_REST_TRANSITION;
         btn.style.transform = 'scale(1)';
         return;
       }
-      if (!cancelled && moved && snapCandidate) {
+
+      dockReorderMode = false;
+      if (!cancelled && moved && snapCandidate && snapSlotChoice) {
+        const chosen = snapSlotChoice;
         snapCandidate = false;
-        btn.style.transition = BTN_REST_TRANSITION;
-        setToggleDocked(true, true, true);
+        snapSlotChoice = null;
+        const visibleOtherIds = chosen.anchorIds || [];
+        const nextOrder = applyOrderWithMovedId(dockOrder, 'toggle', visibleOtherIds, chosen.insertIdxInVisible);
+        dockOrder = nextOrder;
+        savePref(STORAGE_KEYS.dockOrder, JSON.stringify(dockOrder));
+        toggleDocked = true;
+        savePref(STORAGE_KEYS.docked, '1');
+        syncDockOrder(false);
+        updateToggleVisual();
+        runFlipSettle(btn, prevLeft, true);
         return;
       }
       snapCandidate = false;
+      snapSlotChoice = null;
       if (moved) {
         const finalLeft = Math.round(dragLeft);
         const finalTop = Math.round(dragTop);
@@ -2052,6 +2964,11 @@
     } else if (e.key === STORAGE_KEYS.docked) {
       const next = e.newValue === '1';
       if (next !== toggleDocked) setToggleDocked(next, false, false);
+    } else if (e.key === STORAGE_KEYS.dockOrder) {
+      setDockOrder(e.newValue, false);
+    } else if (e.key === STORAGE_KEYS.uiTheme) {
+      const next = normalizeUiTheme(e.newValue);
+      if (next !== uiTheme) setUiTheme(next, false);
     }
   }
 
@@ -2072,6 +2989,7 @@
       desktopHud = createDesktopHudController({
         detectDarkTheme,
         getLang: () => currentLang,
+        getUiTheme: () => uiTheme,
         isEnabled: hudVisible,
         onAnchorChange: () => syncToggleDockState(false),
         onThemeChange: () => {
@@ -2109,6 +3027,7 @@
         };
       };
       window.__agHudSetEnabled = (next) => setHudVisible(next);
+      window.__agHudSetUiTheme = (next) => desktopHud?.setUiTheme?.(next);
       desktopHud.start();
       syncToggleDockState(false);
     }
@@ -2116,18 +3035,22 @@
       desktopAnnotator = createDesktopAnnotatorController({
         detectDarkTheme,
         getLang: () => currentLang,
+        getUiTheme: () => uiTheme,
         isEnabled: annotatorEnabled,
       });
       window.__agAnnotatorSetEnabled = (next) => setAnnotatorEnabled(next);
+      window.__agAnnotatorSetUiTheme = (next) => desktopAnnotator?.setUiTheme?.(next);
       desktopAnnotator.start();
     }
     if (typeof createDesktopNavigatorController === 'function') {
       desktopNavigator = createDesktopNavigatorController({
         detectDarkTheme,
         getLang: () => currentLang,
+        getUiTheme: () => uiTheme,
         isEnabled: navigatorEnabled,
         isAnnotatorPanelOpen: () => Boolean(desktopAnnotator?.isPanelOpen?.()),
         addToAnnotator: (payload) => Boolean(desktopAnnotator?.addExternalNote?.(payload)),
+        onTriggerChange: () => syncDockOrder(false),
         getConversationId: () => {
           const cid = desktopHud?.readPageContext?.()?.conversationId;
           if (cid) return cid;
@@ -2144,6 +3067,7 @@
       });
       window.__agNavigatorSetEnabled = (next) => setNavigatorEnabled(next);
       desktopNavigator.start();
+      syncDockOrder(false);
     }
     applyLanguageState();
 
@@ -2191,6 +3115,24 @@
       } catch {}
     }
     removeUiListeners = [];
+    for (const off of removeDockDragListeners) {
+      try {
+        off();
+      } catch {}
+    }
+    removeDockDragListeners = [];
+    for (const tid of activeFlipTimers) {
+      try {
+        clearTimeout(tid);
+      } catch {}
+    }
+    activeFlipTimers.clear();
+    if (dockAnimTimer) {
+      try {
+        clearTimeout(dockAnimTimer);
+      } catch {}
+      dockAnimTimer = null;
+    }
     try {
       desktopHud?.cleanup();
       desktopAnnotator?.cleanup();
@@ -2198,17 +3140,23 @@
       toggleBtn?.remove();
       menuEl?.remove();
       glassFilterSvg?.remove();
+      dockSlotIndicator?.remove();
     } catch {}
     desktopHud = null;
     desktopAnnotator = null;
     desktopNavigator = null;
+    dockSlotIndicator = null;
     isCurrentlyDockedInDom = false;
     delete window.__agHudUpdate;
     delete window.__agHudReadPageContext;
     delete window.__agHudSetEnabled;
+    delete window.__agHudSetUiTheme;
     delete window.__agAnnotatorSetEnabled;
+    delete window.__agAnnotatorSetUiTheme;
     delete window.__agNavigatorSetEnabled;
     delete window.__agZhSetDocked;
+    delete window.__agZhSetDockOrder;
+    delete window.__agZhSetUiTheme;
     toggleBtn = null;
     toggleThumb = null;
     zhSegEl = null;

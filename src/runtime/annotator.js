@@ -13,6 +13,7 @@
 export function createDesktopAnnotatorController({
   detectDarkTheme,
   getLang,
+  getUiTheme,
   isEnabled,
   storeFactory,
 } = {}) {
@@ -22,6 +23,7 @@ export function createDesktopAnnotatorController({
   const SLOT_ATTR = 'data-ag-annot-slot';
   const BUBBLE_VIEW_ATTR = 'data-ag-annot-bubble-view';
   const INLINE_SEND_ATTR = 'data-ag-annot-inline-send';
+  const THEME_ROOT_ATTR = 'data-ag-annot-theme';
   const NON_MAIN_COMPOSER_SELECTOR =
     '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
   const AI_RESPONSE_SELECTOR =
@@ -31,12 +33,20 @@ export function createDesktopAnnotatorController({
   const INTERACTIVE_CLICK_SELECTOR =
     'a, button, input, textarea, select, option, summary, label, [role="button"], [role="link"], [contenteditable="true"], [data-ag-zh-ui="1"]';
 
+  function normalizeAnnotTheme(raw) {
+    const t = String(raw || '').trim().toLowerCase();
+    if (t === 'apollo' || t === 'mint' || t === 'sky' || t === 'glass') return t;
+    return 'sky';
+  }
+
   let enabled = isEnabled !== false;
   let lang = typeof getLang === 'function' ? getLang() : 'zh';
+  let uiTheme = normalizeAnnotTheme(typeof getUiTheme === 'function' ? getUiTheme() : 'mix');
   const QUOTE_MODE_STORAGE_KEY = 'agZhAnnotQuoteModeV2';
   let mounted = false;
   let panelOpen = false;
   let quoteMenuOpen = false;
+  let activeNoteModeMenu = null; // { noteId, triggerEl, source }
   let quoteMode = 'anchor'; // 'anchor'(默认精简定位) | 'none'(仅发批注) | 'full'(完整原文)
   let editingId = null;
   let pendingBlockClickDown = null;
@@ -77,6 +87,11 @@ export function createDesktopAnnotatorController({
   let editorAnchorBlockKey = null;
   let shiftedPaneEl = null;
   let lastPaneGeoKey = '';
+  let dockResizeObserver = null;
+  let observedDockTargets = new Set();
+  let dockPosSyncRaf = null;
+  let dockPosSyncUntil = 0;
+  let dockPosSyncInStep = false;
 
   let blockKeyToEl = new Map();
   let elToBlockMeta = new WeakMap();
@@ -1216,6 +1231,124 @@ export function createDesktopAnnotatorController({
           0 0 0 8px rgba(100, 210, 255, 0.74) !important;
       }
 
+      /* 3 套复古未来主义主题的宿主段落外扩呼吸框（浅色 / 深色） */
+      html[data-ag-annot-theme="apollo"] [data-ag-annot-hover="1"] {
+        background-color: rgba(45, 110, 150, 0.055) !important;
+        box-shadow:
+          0 0 0 5px rgba(45, 110, 150, 0.055),
+          0 0 0 6.2px rgba(45, 110, 150, 0.30) !important;
+      }
+      html[data-ag-annot-theme="apollo"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
+      html[data-ag-annot-theme="apollo"] [data-ag-annot-active="1"] {
+        background-color: rgba(45, 110, 150, 0.085) !important;
+        box-shadow:
+          0 0 0 5px rgba(45, 110, 150, 0.085),
+          0 0 0 6.4px rgba(45, 110, 150, 0.54) !important;
+      }
+      html[data-ag-annot-theme="apollo"] [data-ag-annot-flash="1"] {
+        background-color: rgba(45, 110, 150, 0.15) !important;
+        box-shadow:
+          0 0 0 6px rgba(45, 110, 150, 0.15),
+          0 0 0 8px rgba(45, 110, 150, 0.68) !important;
+      }
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-hover="1"] {
+        background-color: rgba(108, 232, 164, 0.075) !important;
+        box-shadow:
+          0 0 0 5px rgba(108, 232, 164, 0.075),
+          0 0 0 6.2px rgba(108, 232, 164, 0.32) !important;
+      }
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-active="1"] {
+        background-color: rgba(108, 232, 164, 0.115) !important;
+        box-shadow:
+          0 0 0 5px rgba(108, 232, 164, 0.115),
+          0 0 0 6.4px rgba(108, 232, 164, 0.60) !important;
+      }
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="apollo"] [data-ag-annot-flash="1"] {
+        background-color: rgba(108, 232, 164, 0.18) !important;
+        box-shadow:
+          0 0 0 6px rgba(108, 232, 164, 0.18),
+          0 0 0 8px rgba(108, 232, 164, 0.74) !important;
+      }
+
+      html[data-ag-annot-theme="mint"] [data-ag-annot-hover="1"] {
+        background-color: rgba(79, 140, 124, 0.055) !important;
+        box-shadow:
+          0 0 0 5px rgba(79, 140, 124, 0.055),
+          0 0 0 6.2px rgba(79, 140, 124, 0.30) !important;
+      }
+      html[data-ag-annot-theme="mint"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
+      html[data-ag-annot-theme="mint"] [data-ag-annot-active="1"] {
+        background-color: rgba(79, 140, 124, 0.085) !important;
+        box-shadow:
+          0 0 0 5px rgba(79, 140, 124, 0.085),
+          0 0 0 6.4px rgba(79, 140, 124, 0.54) !important;
+      }
+      html[data-ag-annot-theme="mint"] [data-ag-annot-flash="1"] {
+        background-color: rgba(79, 140, 124, 0.15) !important;
+        box-shadow:
+          0 0 0 6px rgba(79, 140, 124, 0.15),
+          0 0 0 8px rgba(79, 140, 124, 0.68) !important;
+      }
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-hover="1"] {
+        background-color: rgba(126, 197, 169, 0.075) !important;
+        box-shadow:
+          0 0 0 5px rgba(126, 197, 169, 0.075),
+          0 0 0 6.2px rgba(126, 197, 169, 0.32) !important;
+      }
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-active="1"] {
+        background-color: rgba(126, 197, 169, 0.115) !important;
+        box-shadow:
+          0 0 0 5px rgba(126, 197, 169, 0.115),
+          0 0 0 6.4px rgba(126, 197, 169, 0.60) !important;
+      }
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="mint"] [data-ag-annot-flash="1"] {
+        background-color: rgba(126, 197, 169, 0.18) !important;
+        box-shadow:
+          0 0 0 6px rgba(126, 197, 169, 0.18),
+          0 0 0 8px rgba(126, 197, 169, 0.74) !important;
+      }
+
+      html[data-ag-annot-theme="sky"] [data-ag-annot-hover="1"] {
+        background-color: rgba(43, 120, 169, 0.055) !important;
+        box-shadow:
+          0 0 0 5px rgba(43, 120, 169, 0.055),
+          0 0 0 6.2px rgba(43, 120, 169, 0.30) !important;
+      }
+      html[data-ag-annot-theme="sky"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
+      html[data-ag-annot-theme="sky"] [data-ag-annot-active="1"] {
+        background-color: rgba(43, 120, 169, 0.085) !important;
+        box-shadow:
+          0 0 0 5px rgba(43, 120, 169, 0.085),
+          0 0 0 6.4px rgba(43, 120, 169, 0.54) !important;
+      }
+      html[data-ag-annot-theme="sky"] [data-ag-annot-flash="1"] {
+        background-color: rgba(43, 120, 169, 0.15) !important;
+        box-shadow:
+          0 0 0 6px rgba(43, 120, 169, 0.15),
+          0 0 0 8px rgba(43, 120, 169, 0.68) !important;
+      }
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-hover="1"] {
+        background-color: rgba(127, 181, 216, 0.075) !important;
+        box-shadow:
+          0 0 0 5px rgba(127, 181, 216, 0.075),
+          0 0 0 6.2px rgba(127, 181, 216, 0.32) !important;
+      }
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-marked="1"][data-ag-annot-hover="1"],
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-active="1"] {
+        background-color: rgba(127, 181, 216, 0.115) !important;
+        box-shadow:
+          0 0 0 5px rgba(127, 181, 216, 0.115),
+          0 0 0 6.4px rgba(127, 181, 216, 0.60) !important;
+      }
+      html[data-ag-annot-dark="1"][data-ag-annot-theme="sky"] [data-ag-annot-flash="1"] {
+        background-color: rgba(127, 181, 216, 0.18) !important;
+        box-shadow:
+          0 0 0 6px rgba(127, 181, 216, 0.18),
+          0 0 0 8px rgba(127, 181, 216, 0.74) !important;
+      }
+
       /* 右侧批注面板打开时，为对话主区平滑让出右侧留白，确保完全不挡后面的正文文字，也不被右侧浏览器面板遮挡 */
       [data-ag-annot-pane-shifted="1"] {
         padding-right: var(--ag-annot-reserve, 0px) !important;
@@ -1488,6 +1621,9 @@ export function createDesktopAnnotatorController({
       .ag-note-mode-select {
         appearance: none !important;
         -webkit-appearance: none !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        white-space: nowrap !important;
         height: 24px !important;
         padding: 0 20px 0 8px !important;
         border-radius: 999px !important;
@@ -1563,6 +1699,208 @@ export function createDesktopAnnotatorController({
       }
       .ag-annot-done-btn:hover { opacity: 0.88 !important; }
       .ag-annot-done-btn:active { transform: scale(0.97) !important; }
+
+      /* 3 套复古未来主义侧边批注编辑卡（apollo / mint / sky，含浅色与深色） */
+      .ag-annot-pop[data-theme="apollo"] {
+        --ag-p-fg: #232D30;
+        --ag-p-note-fg: #232D30;
+        --ag-p-muted: rgba(35, 45, 48, 0.62);
+        --ag-p-accent: #2D6E96;
+        --ag-p-bg: linear-gradient(160deg, #EBE6D8 0%, #DFD9C9 100%);
+        --ag-p-quote-bg: #F6F2E4;
+        --ag-p-quote-border: rgba(60, 58, 52, 0.28);
+        --ag-p-border: #3C3A34;
+        --ag-p-shadow: 0 4px 0 #3C3A34, 0 20px 44px -10px rgba(35, 45, 48, 0.28);
+        --ag-p-input-bg: #FAF7EC;
+        --ag-p-input-border: #3C3A34;
+        --ag-p-hover: rgba(45, 110, 150, 0.10);
+        --ag-p-chip-bg: #F6F2E4;
+        --ag-p-chip-border: rgba(60, 58, 52, 0.34);
+        --ag-p-btn-bg: #2D6E96;
+        --ag-p-btn-fg: #F6F2E4;
+        border-radius: 14px !important;
+        border-width: 1.5px !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
+      .ag-annot-pop[data-theme="apollo"] .ag-annot-done-btn {
+        border: 1.5px solid #3C3A34 !important;
+        box-shadow: 0 2px 0 #3C3A34 !important;
+      }
+      .ag-annot-pop[data-theme="apollo"] .ag-annot-pop-ta:focus {
+        border-color: #2D6E96 !important;
+        box-shadow: 0 0 0 3px rgba(45, 110, 150, 0.18) !important;
+      }
+      .ag-annot-pop[data-theme="apollo"] .ag-note-mode-select.is-quoted {
+        background-color: rgba(45, 110, 150, 0.12) !important;
+        border-color: rgba(45, 110, 150, 0.42) !important;
+        color: #2D6E96 !important;
+      }
+      .ag-annot-pop.is-dark[data-theme="apollo"] {
+        --ag-p-fg: #F6F2E4;
+        --ag-p-note-fg: #F6F2E4;
+        --ag-p-muted: rgba(246, 242, 228, 0.62);
+        --ag-p-accent: #6CE8A4;
+        --ag-p-bg: linear-gradient(160deg, #232D30 0%, #192124 100%);
+        --ag-p-quote-bg: #1A2326;
+        --ag-p-quote-border: rgba(108, 232, 164, 0.26);
+        --ag-p-border: rgba(108, 232, 164, 0.44);
+        --ag-p-shadow: 0 4px 0 rgba(12, 18, 20, 0.72), 0 24px 52px -12px rgba(0, 0, 0, 0.58);
+        --ag-p-input-bg: #161E21;
+        --ag-p-input-border: rgba(108, 232, 164, 0.34);
+        --ag-p-hover: rgba(108, 232, 164, 0.12);
+        --ag-p-chip-bg: #1A2326;
+        --ag-p-chip-border: rgba(108, 232, 164, 0.34);
+        --ag-p-btn-bg: #6CE8A4;
+        --ag-p-btn-fg: #161E21;
+      }
+      .ag-annot-pop.is-dark[data-theme="apollo"] .ag-annot-done-btn {
+        border: 1.5px solid #6CE8A4 !important;
+        box-shadow: none !important;
+      }
+      .ag-annot-pop.is-dark[data-theme="apollo"] .ag-annot-pop-ta:focus {
+        border-color: #6CE8A4 !important;
+        box-shadow: 0 0 0 3px rgba(108, 232, 164, 0.18) !important;
+      }
+      .ag-annot-pop.is-dark[data-theme="apollo"] .ag-note-mode-select.is-quoted {
+        background-color: rgba(108, 232, 164, 0.14) !important;
+        border-color: rgba(108, 232, 164, 0.42) !important;
+        color: #6CE8A4 !important;
+      }
+
+      .ag-annot-pop[data-theme="mint"] {
+        --ag-p-fg: #1D3B35;
+        --ag-p-note-fg: #1D3B35;
+        --ag-p-muted: rgba(29, 59, 53, 0.62);
+        --ag-p-accent: #4F8C7C;
+        --ag-p-bg: linear-gradient(160deg, #FAF6E6 0%, #F4EED7 100%);
+        --ag-p-quote-bg: #FFFDF5;
+        --ag-p-quote-border: rgba(35, 74, 66, 0.22);
+        --ag-p-border: #234A42;
+        --ag-p-shadow: 0 4px 0 rgba(35, 74, 66, 0.34), 0 20px 44px -10px rgba(29, 59, 53, 0.22);
+        --ag-p-input-bg: #FFFDF7;
+        --ag-p-input-border: rgba(35, 74, 66, 0.40);
+        --ag-p-hover: rgba(79, 140, 124, 0.12);
+        --ag-p-chip-bg: #FFFDF5;
+        --ag-p-chip-border: rgba(35, 74, 66, 0.28);
+        --ag-p-btn-bg: #4F8C7C;
+        --ag-p-btn-fg: #FAF6E6;
+        border-radius: 16px !important;
+        border-width: 1.5px !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
+      .ag-annot-pop[data-theme="mint"] .ag-annot-done-btn {
+        border: 1.5px solid #234A42 !important;
+        box-shadow: 0 2px 0 rgba(35, 74, 66, 0.34) !important;
+      }
+      .ag-annot-pop[data-theme="mint"] .ag-annot-pop-ta:focus {
+        border-color: #4F8C7C !important;
+        box-shadow: 0 0 0 3px rgba(79, 140, 124, 0.18) !important;
+      }
+      .ag-annot-pop[data-theme="mint"] .ag-note-mode-select.is-quoted {
+        background-color: rgba(79, 140, 124, 0.14) !important;
+        border-color: rgba(79, 140, 124, 0.45) !important;
+        color: #2E695B !important;
+      }
+      .ag-annot-pop.is-dark[data-theme="mint"] {
+        --ag-p-fg: #F6F2DF;
+        --ag-p-note-fg: #F6F2DF;
+        --ag-p-muted: rgba(246, 242, 223, 0.62);
+        --ag-p-accent: #7EC5A9;
+        --ag-p-bg: linear-gradient(160deg, #19322C 0%, #132622 100%);
+        --ag-p-quote-bg: #142924;
+        --ag-p-quote-border: rgba(126, 197, 169, 0.26);
+        --ag-p-border: #7EC5A9;
+        --ag-p-shadow: 0 4px 0 rgba(8, 20, 17, 0.66), 0 24px 52px -12px rgba(0, 0, 0, 0.56);
+        --ag-p-input-bg: #10221E;
+        --ag-p-input-border: rgba(126, 197, 169, 0.36);
+        --ag-p-hover: rgba(126, 197, 169, 0.14);
+        --ag-p-chip-bg: #142924;
+        --ag-p-chip-border: rgba(126, 197, 169, 0.34);
+        --ag-p-btn-bg: #7EC5A9;
+        --ag-p-btn-fg: #132622;
+      }
+      .ag-annot-pop.is-dark[data-theme="mint"] .ag-annot-done-btn {
+        border: 1.5px solid #7EC5A9 !important;
+        box-shadow: none !important;
+      }
+      .ag-annot-pop.is-dark[data-theme="mint"] .ag-annot-pop-ta:focus {
+        border-color: #7EC5A9 !important;
+        box-shadow: 0 0 0 3px rgba(126, 197, 169, 0.18) !important;
+      }
+      .ag-annot-pop.is-dark[data-theme="mint"] .ag-note-mode-select.is-quoted {
+        background-color: rgba(126, 197, 169, 0.16) !important;
+        border-color: rgba(126, 197, 169, 0.45) !important;
+        color: #7EC5A9 !important;
+      }
+
+      .ag-annot-pop[data-theme="sky"] {
+        --ag-p-fg: #1C3A4E;
+        --ag-p-note-fg: #1C3A4E;
+        --ag-p-muted: rgba(28, 58, 78, 0.62);
+        --ag-p-accent: #2B78A9;
+        --ag-p-bg: linear-gradient(160deg, #FBF7EC 0%, #F7F0DF 100%);
+        --ag-p-quote-bg: #FFFDF8;
+        --ag-p-quote-border: rgba(184, 115, 59, 0.26);
+        --ag-p-border: #B8733B;
+        --ag-p-shadow: 0 4px 0 rgba(184, 115, 59, 0.34), 0 20px 44px -10px rgba(28, 58, 78, 0.20);
+        --ag-p-input-bg: #FFFDF7;
+        --ag-p-input-border: rgba(184, 115, 59, 0.44);
+        --ag-p-hover: rgba(43, 120, 169, 0.10);
+        --ag-p-chip-bg: #FFFDF8;
+        --ag-p-chip-border: rgba(184, 115, 59, 0.34);
+        --ag-p-btn-bg: #2B78A9;
+        --ag-p-btn-fg: #FBF7EC;
+        border-radius: 16px !important;
+        border-width: 1.5px !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
+      .ag-annot-pop[data-theme="sky"] .ag-annot-done-btn {
+        border: 1.5px solid #1C3A4E !important;
+        box-shadow: 0 2px 0 rgba(28, 58, 78, 0.28) !important;
+      }
+      .ag-annot-pop[data-theme="sky"] .ag-annot-pop-ta:focus {
+        border-color: #2B78A9 !important;
+        box-shadow: 0 0 0 3px rgba(43, 120, 169, 0.18) !important;
+      }
+      .ag-annot-pop[data-theme="sky"] .ag-note-mode-select.is-quoted {
+        background-color: rgba(43, 120, 169, 0.12) !important;
+        border-color: rgba(43, 120, 169, 0.44) !important;
+        color: #2B78A9 !important;
+      }
+      .ag-annot-pop.is-dark[data-theme="sky"] {
+        --ag-p-fg: #FAF5E8;
+        --ag-p-note-fg: #FAF5E8;
+        --ag-p-muted: rgba(250, 245, 232, 0.62);
+        --ag-p-accent: #7FB5D8;
+        --ag-p-bg: linear-gradient(160deg, #18303D 0%, #13242E 100%);
+        --ag-p-quote-bg: #132631;
+        --ag-p-quote-border: rgba(201, 132, 73, 0.28);
+        --ag-p-border: #C98449;
+        --ag-p-shadow: 0 4px 0 rgba(10, 22, 30, 0.62), 0 24px 52px -12px rgba(0, 0, 0, 0.56);
+        --ag-p-input-bg: #0F202A;
+        --ag-p-input-border: rgba(201, 132, 73, 0.36);
+        --ag-p-hover: rgba(127, 181, 216, 0.14);
+        --ag-p-chip-bg: #132631;
+        --ag-p-chip-border: rgba(201, 132, 73, 0.34);
+        --ag-p-btn-bg: #7FB5D8;
+        --ag-p-btn-fg: #13242E;
+      }
+      .ag-annot-pop.is-dark[data-theme="sky"] .ag-annot-done-btn {
+        border: 1.5px solid #7FB5D8 !important;
+        box-shadow: none !important;
+      }
+      .ag-annot-pop.is-dark[data-theme="sky"] .ag-annot-pop-ta:focus {
+        border-color: #7FB5D8 !important;
+        box-shadow: 0 0 0 3px rgba(127, 181, 216, 0.18) !important;
+      }
+      .ag-annot-pop.is-dark[data-theme="sky"] .ag-note-mode-select.is-quoted {
+        background-color: rgba(127, 181, 216, 0.15) !important;
+        border-color: rgba(127, 181, 216, 0.44) !important;
+        color: #7FB5D8 !important;
+      }
 
       /* 批注面板内置语音录音按钮：录音时呈现与原生一致的红底呼吸脉冲 */
       .ag-annot-icon-btn.is-recording {
@@ -1743,6 +2081,78 @@ export function createDesktopAnnotatorController({
         --quote-border: rgba(255, 255, 255, 0.14);
         --divider: rgba(255, 255, 255, 0.10);
       }
+      .sb-root[data-theme="apollo"] {
+        --fg: #232D30;
+        --muted: rgba(35, 45, 48, 0.64);
+        --accent: #2D6E96;
+        --accent-soft: rgba(45, 110, 150, 0.10);
+        --accent-border: rgba(45, 110, 150, 0.36);
+        --num-bg: rgba(60, 58, 52, 0.12);
+        --num-fg: #232D30;
+        --quote-bg: rgba(235, 230, 216, 0.72);
+        --quote-border: rgba(60, 58, 52, 0.28);
+        --divider: rgba(60, 58, 52, 0.20);
+      }
+      .sb-root.is-dark[data-theme="apollo"] {
+        --fg: #F6F2E4;
+        --muted: rgba(246, 242, 228, 0.64);
+        --accent: #6CE8A4;
+        --accent-soft: rgba(108, 232, 164, 0.13);
+        --accent-border: rgba(108, 232, 164, 0.38);
+        --num-bg: rgba(108, 232, 164, 0.16);
+        --num-fg: #F6F2E4;
+        --quote-bg: rgba(26, 35, 38, 0.78);
+        --quote-border: rgba(108, 232, 164, 0.28);
+        --divider: rgba(108, 232, 164, 0.22);
+      }
+      .sb-root[data-theme="mint"] {
+        --fg: #1D3B35;
+        --muted: rgba(29, 59, 53, 0.64);
+        --accent: #4F8C7C;
+        --accent-soft: rgba(79, 140, 124, 0.12);
+        --accent-border: rgba(79, 140, 124, 0.38);
+        --num-bg: rgba(35, 74, 66, 0.12);
+        --num-fg: #1D3B35;
+        --quote-bg: rgba(250, 246, 230, 0.80);
+        --quote-border: rgba(35, 74, 66, 0.24);
+        --divider: rgba(35, 74, 66, 0.18);
+      }
+      .sb-root.is-dark[data-theme="mint"] {
+        --fg: #F6F2DF;
+        --muted: rgba(246, 242, 223, 0.64);
+        --accent: #7EC5A9;
+        --accent-soft: rgba(126, 197, 169, 0.15);
+        --accent-border: rgba(126, 197, 169, 0.38);
+        --num-bg: rgba(126, 197, 169, 0.18);
+        --num-fg: #F6F2DF;
+        --quote-bg: rgba(20, 41, 36, 0.78);
+        --quote-border: rgba(126, 197, 169, 0.28);
+        --divider: rgba(126, 197, 169, 0.22);
+      }
+      .sb-root[data-theme="sky"] {
+        --fg: #1C3A4E;
+        --muted: rgba(28, 58, 78, 0.64);
+        --accent: #2B78A9;
+        --accent-soft: rgba(43, 120, 169, 0.11);
+        --accent-border: rgba(43, 120, 169, 0.36);
+        --num-bg: rgba(184, 115, 59, 0.14);
+        --num-fg: #1C3A4E;
+        --quote-bg: rgba(251, 247, 236, 0.84);
+        --quote-border: rgba(184, 115, 59, 0.28);
+        --divider: rgba(184, 115, 59, 0.20);
+      }
+      .sb-root.is-dark[data-theme="sky"] {
+        --fg: #FAF5E8;
+        --muted: rgba(250, 245, 232, 0.64);
+        --accent: #7FB5D8;
+        --accent-soft: rgba(127, 181, 216, 0.15);
+        --accent-border: rgba(127, 181, 216, 0.38);
+        --num-bg: rgba(127, 181, 216, 0.18);
+        --num-fg: #FAF5E8;
+        --quote-bg: rgba(19, 38, 49, 0.80);
+        --quote-border: rgba(201, 132, 73, 0.30);
+        --divider: rgba(201, 132, 73, 0.22);
+      }
       .sb-list {
         display: flex;
         flex-direction: column;
@@ -1867,6 +2277,66 @@ export function createDesktopAnnotatorController({
         --hover-bg: rgba(255, 255, 255, 0.10);
         --danger: #f87171;
       }
+      .slot-root[data-theme="apollo"] {
+        --fg: #232D30;
+        --muted: rgba(35, 45, 48, 0.64);
+        --accent: #2D6E96;
+        --chip-bg: #EBE6D8;
+        --chip-border: rgba(60, 58, 52, 0.34);
+        --chip-left-bar: #D79C3B;
+        --chip-hover-border: #3C3A34;
+        --chip-shadow: 0 2px 0 rgba(60, 58, 52, 0.24);
+      }
+      .slot-root.is-dark[data-theme="apollo"] {
+        --fg: #F6F2E4;
+        --muted: rgba(246, 242, 228, 0.64);
+        --accent: #6CE8A4;
+        --chip-bg: #1E272A;
+        --chip-border: rgba(108, 232, 164, 0.30);
+        --chip-left-bar: #6CE8A4;
+        --chip-hover-border: #6CE8A4;
+        --chip-shadow: 0 2px 0 rgba(12, 18, 20, 0.56);
+      }
+      .slot-root[data-theme="mint"] {
+        --fg: #1D3B35;
+        --muted: rgba(29, 59, 53, 0.64);
+        --accent: #4F8C7C;
+        --chip-bg: #FAF6E6;
+        --chip-border: rgba(35, 74, 66, 0.28);
+        --chip-left-bar: #4F8C7C;
+        --chip-hover-border: #234A42;
+        --chip-shadow: 0 2px 0 rgba(35, 74, 66, 0.22);
+      }
+      .slot-root.is-dark[data-theme="mint"] {
+        --fg: #F6F2DF;
+        --muted: rgba(246, 242, 223, 0.64);
+        --accent: #7EC5A9;
+        --chip-bg: #19322C;
+        --chip-border: rgba(126, 197, 169, 0.30);
+        --chip-left-bar: #F27B5E;
+        --chip-hover-border: #7EC5A9;
+        --chip-shadow: 0 2px 0 rgba(8, 20, 17, 0.54);
+      }
+      .slot-root[data-theme="sky"] {
+        --fg: #1C3A4E;
+        --muted: rgba(28, 58, 78, 0.64);
+        --accent: #2B78A9;
+        --chip-bg: #FBF7EC;
+        --chip-border: rgba(184, 115, 59, 0.32);
+        --chip-left-bar: #DD4F22;
+        --chip-hover-border: #B8733B;
+        --chip-shadow: 0 2px 0 rgba(184, 115, 59, 0.24);
+      }
+      .slot-root.is-dark[data-theme="sky"] {
+        --fg: #FAF5E8;
+        --muted: rgba(250, 245, 232, 0.64);
+        --accent: #7FB5D8;
+        --chip-bg: #18303D;
+        --chip-border: rgba(201, 132, 73, 0.32);
+        --chip-left-bar: #F06449;
+        --chip-hover-border: #C98449;
+        --chip-shadow: 0 2px 0 rgba(10, 22, 30, 0.54);
+      }
       .note-strip {
         display: flex;
         align-items: flex-start;
@@ -1971,6 +2441,9 @@ export function createDesktopAnnotatorController({
       .note-mode-select {
         appearance: none;
         -webkit-appearance: none;
+        display: inline-flex;
+        align-items: center;
+        white-space: nowrap;
         height: 22px;
         padding: 0 18px 0 8px;
         border-radius: 999px;
@@ -1997,6 +2470,12 @@ export function createDesktopAnnotatorController({
         color: var(--accent);
         font-weight: 600;
       }
+      .slot-root[data-theme="apollo"] .note-mode-select.is-quoted { background-color: rgba(45, 110, 150, 0.12); }
+      .slot-root.is-dark[data-theme="apollo"] .note-mode-select.is-quoted { background-color: rgba(108, 232, 164, 0.14); }
+      .slot-root[data-theme="mint"] .note-mode-select.is-quoted { background-color: rgba(79, 140, 124, 0.14); }
+      .slot-root.is-dark[data-theme="mint"] .note-mode-select.is-quoted { background-color: rgba(126, 197, 169, 0.16); }
+      .slot-root[data-theme="sky"] .note-mode-select.is-quoted { background-color: rgba(43, 120, 169, 0.12); }
+      .slot-root.is-dark[data-theme="sky"] .note-mode-select.is-quoted { background-color: rgba(127, 181, 216, 0.15); }
       .icon-btn {
         appearance: none;
         border: none;
@@ -2068,6 +2547,194 @@ export function createDesktopAnnotatorController({
         --send-fg: #111317;
         --danger: #f87171;
       }
+      .ov-root[data-theme="apollo"] {
+        --fg: #232D30;
+        --muted: rgba(35, 45, 48, 0.64);
+        --accent: #2D6E96;
+        --accent-soft: rgba(45, 110, 150, 0.12);
+        --accent-border: rgba(45, 110, 150, 0.42);
+        --glass-bg: linear-gradient(160deg, #EBE6D8 0%, #DFD9C9 100%);
+        --glass-border: #3C3A34;
+        --glass-shadow: 0 3px 0 #3C3A34, 0 14px 32px -10px rgba(35, 45, 48, 0.24);
+        --card-bg: #F6F2E4;
+        --border: rgba(60, 58, 52, 0.26);
+        --hover: rgba(45, 110, 150, 0.10);
+        --send-bg: #2D6E96;
+        --send-fg: #F6F2E4;
+      }
+      .ov-root.is-dark[data-theme="apollo"] {
+        --fg: #F6F2E4;
+        --muted: rgba(246, 242, 228, 0.64);
+        --accent: #6CE8A4;
+        --accent-soft: rgba(108, 232, 164, 0.14);
+        --accent-border: rgba(108, 232, 164, 0.44);
+        --glass-bg: linear-gradient(160deg, #232D30 0%, #192124 100%);
+        --glass-border: rgba(108, 232, 164, 0.44);
+        --glass-shadow: 0 3px 0 rgba(12, 18, 20, 0.72), 0 16px 36px -10px rgba(0, 0, 0, 0.56);
+        --card-bg: #1A2326;
+        --border: rgba(108, 232, 164, 0.26);
+        --hover: rgba(108, 232, 164, 0.12);
+        --send-bg: #6CE8A4;
+        --send-fg: #161E21;
+      }
+      .ov-root[data-theme="mint"] {
+        --fg: #1D3B35;
+        --muted: rgba(29, 59, 53, 0.64);
+        --accent: #4F8C7C;
+        --accent-soft: rgba(79, 140, 124, 0.12);
+        --accent-border: rgba(79, 140, 124, 0.45);
+        --glass-bg: linear-gradient(160deg, #FAF6E6 0%, #F4EED7 100%);
+        --glass-border: #234A42;
+        --glass-shadow: 0 3px 0 rgba(35, 74, 66, 0.34), 0 14px 32px -10px rgba(29, 59, 53, 0.20);
+        --card-bg: #FFFDF5;
+        --border: rgba(35, 74, 66, 0.22);
+        --hover: rgba(79, 140, 124, 0.12);
+        --send-bg: #4F8C7C;
+        --send-fg: #FAF6E6;
+      }
+      .ov-root.is-dark[data-theme="mint"] {
+        --fg: #F6F2DF;
+        --muted: rgba(246, 242, 223, 0.64);
+        --accent: #7EC5A9;
+        --accent-soft: rgba(126, 197, 169, 0.15);
+        --accent-border: rgba(126, 197, 169, 0.44);
+        --glass-bg: linear-gradient(160deg, #19322C 0%, #132622 100%);
+        --glass-border: #7EC5A9;
+        --glass-shadow: 0 3px 0 rgba(8, 20, 17, 0.66), 0 16px 36px -10px rgba(0, 0, 0, 0.54);
+        --card-bg: #142924;
+        --border: rgba(126, 197, 169, 0.26);
+        --hover: rgba(126, 197, 169, 0.14);
+        --send-bg: #7EC5A9;
+        --send-fg: #132622;
+      }
+      .ov-root[data-theme="sky"] {
+        --fg: #1C3A4E;
+        --muted: rgba(28, 58, 78, 0.64);
+        --accent: #2B78A9;
+        --accent-soft: rgba(43, 120, 169, 0.12);
+        --accent-border: rgba(43, 120, 169, 0.44);
+        --glass-bg: linear-gradient(160deg, #FBF7EC 0%, #F7F0DF 100%);
+        --glass-border: #B8733B;
+        --glass-shadow: 0 3px 0 rgba(184, 115, 59, 0.34), 0 14px 32px -10px rgba(28, 58, 78, 0.18);
+        --card-bg: #FFFDF8;
+        --border: rgba(184, 115, 59, 0.26);
+        --hover: rgba(43, 120, 169, 0.10);
+        --send-bg: #2B78A9;
+        --send-fg: #FBF7EC;
+      }
+      .ov-root.is-dark[data-theme="sky"] {
+        --fg: #FAF5E8;
+        --muted: rgba(250, 245, 232, 0.64);
+        --accent: #7FB5D8;
+        --accent-soft: rgba(127, 181, 216, 0.15);
+        --accent-border: rgba(127, 181, 216, 0.44);
+        --glass-bg: linear-gradient(160deg, #18303D 0%, #13242E 100%);
+        --glass-border: #C98449;
+        --glass-shadow: 0 3px 0 rgba(10, 22, 30, 0.62), 0 16px 36px -10px rgba(0, 0, 0, 0.54);
+        --card-bg: #132631;
+        --border: rgba(201, 132, 73, 0.28);
+        --hover: rgba(127, 181, 216, 0.14);
+        --send-bg: #7FB5D8;
+        --send-fg: #13242E;
+      }
+      .ov-root[data-theme="apollo"] .hover-btn,
+      .ov-root[data-theme="apollo"] .sel-btn,
+      .ov-root[data-theme="mint"] .hover-btn,
+      .ov-root[data-theme="mint"] .sel-btn,
+      .ov-root[data-theme="sky"] .hover-btn,
+      .ov-root[data-theme="sky"] .sel-btn {
+        border-width: 1.5px;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        box-shadow: var(--glass-shadow);
+      }
+      .ov-root[data-theme="apollo"] .panel-card,
+      .ov-root[data-theme="apollo"] .dock-bar,
+      .ov-root[data-theme="apollo"] .quote-mode-menu,
+      .ov-root[data-theme="mint"] .panel-card,
+      .ov-root[data-theme="mint"] .dock-bar,
+      .ov-root[data-theme="mint"] .quote-mode-menu,
+      .ov-root[data-theme="sky"] .panel-card,
+      .ov-root[data-theme="sky"] .dock-bar,
+      .ov-root[data-theme="sky"] .quote-mode-menu {
+        border-width: 1.5px;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+      }
+      .ov-root[data-theme="apollo"] .quote-mode-menu,
+      .ov-root[data-theme="mint"] .quote-mode-menu,
+      .ov-root[data-theme="sky"] .quote-mode-menu {
+        background: var(--glass-bg);
+        box-shadow: var(--glass-shadow);
+      }
+      .ov-root[data-theme="apollo"] .memo-card {
+        background: #F6F2E4;
+        border-color: rgba(60, 58, 52, 0.28);
+        border-left-color: #D79C3B;
+      }
+      .ov-root[data-theme="apollo"] .memo-card:hover {
+        border-color: #3C3A34;
+        box-shadow: 0 3px 0 rgba(60, 58, 52, 0.18);
+      }
+      .ov-root.is-dark[data-theme="apollo"] .memo-card {
+        background: #1A2326;
+        border-color: rgba(108, 232, 164, 0.28);
+        border-left-color: #6CE8A4;
+      }
+      .ov-root.is-dark[data-theme="apollo"] .memo-card:hover {
+        border-color: #6CE8A4;
+        box-shadow: 0 3px 0 rgba(12, 18, 20, 0.48);
+      }
+      .ov-root[data-theme="apollo"] .ord-pill { background: #2D6E96; color: #F6F2E4; }
+      .ov-root.is-dark[data-theme="apollo"] .ord-pill { background: #6CE8A4; color: #161E21; }
+      .ov-root[data-theme="apollo"] .memo-comment { color: #232D30; }
+      .ov-root.is-dark[data-theme="apollo"] .memo-comment { color: #F6F2E4; }
+
+      .ov-root[data-theme="mint"] .memo-card {
+        background: #FFFDF5;
+        border-color: rgba(35, 74, 66, 0.24);
+        border-left-color: #4F8C7C;
+      }
+      .ov-root[data-theme="mint"] .memo-card:hover {
+        border-color: #234A42;
+        box-shadow: 0 3px 0 rgba(35, 74, 66, 0.18);
+      }
+      .ov-root.is-dark[data-theme="mint"] .memo-card {
+        background: #142924;
+        border-color: rgba(126, 197, 169, 0.28);
+        border-left-color: #F27B5E;
+      }
+      .ov-root.is-dark[data-theme="mint"] .memo-card:hover {
+        border-color: #7EC5A9;
+        box-shadow: 0 3px 0 rgba(8, 20, 17, 0.48);
+      }
+      .ov-root[data-theme="mint"] .ord-pill { background: #4F8C7C; color: #FAF6E6; }
+      .ov-root.is-dark[data-theme="mint"] .ord-pill { background: #7EC5A9; color: #132622; }
+      .ov-root[data-theme="mint"] .memo-comment { color: #1D3B35; }
+      .ov-root.is-dark[data-theme="mint"] .memo-comment { color: #F6F2DF; }
+
+      .ov-root[data-theme="sky"] .memo-card {
+        background: #FFFDF8;
+        border-color: rgba(184, 115, 59, 0.28);
+        border-left-color: #DD4F22;
+      }
+      .ov-root[data-theme="sky"] .memo-card:hover {
+        border-color: #B8733B;
+        box-shadow: 0 3px 0 rgba(184, 115, 59, 0.20);
+      }
+      .ov-root.is-dark[data-theme="sky"] .memo-card {
+        background: #132631;
+        border-color: rgba(201, 132, 73, 0.30);
+        border-left-color: #F06449;
+      }
+      .ov-root.is-dark[data-theme="sky"] .memo-card:hover {
+        border-color: #C98449;
+        box-shadow: 0 3px 0 rgba(10, 22, 30, 0.48);
+      }
+      .ov-root[data-theme="sky"] .ord-pill { background: #2B78A9; color: #FBF7EC; }
+      .ov-root.is-dark[data-theme="sky"] .ord-pill { background: #7FB5D8; color: #13242E; }
+      .ov-root[data-theme="sky"] .memo-comment { color: #1C3A4E; }
+      .ov-root.is-dark[data-theme="sky"] .memo-comment { color: #FAF5E8; }
       .hover-btn, .sel-btn {
         position: fixed;
         z-index: 2147483634;
@@ -2233,6 +2900,10 @@ export function createDesktopAnnotatorController({
       .memo-mode-select {
         appearance: none;
         -webkit-appearance: none;
+        display: inline-flex;
+        align-items: center;
+        white-space: nowrap;
+        flex-shrink: 0;
         height: 21px;
         padding: 0 17px 0 7px;
         border-radius: 7px;
@@ -2391,6 +3062,15 @@ export function createDesktopAnnotatorController({
           0 22px 48px -10px rgba(0, 0, 0, 0.62),
           inset 0 1px 1px rgba(255, 255, 255, 0.16);
       }
+      .ov-root.is-dark[data-theme="apollo"] .quote-mode-menu,
+      .ov-root.is-dark[data-theme="mint"] .quote-mode-menu,
+      .ov-root.is-dark[data-theme="sky"] .quote-mode-menu {
+        border-width: 1.5px;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        background: var(--glass-bg);
+        box-shadow: var(--glass-shadow);
+      }
       .quote-mode-menu.is-open {
         display: flex;
       }
@@ -2441,6 +3121,182 @@ export function createDesktopAnnotatorController({
         color: var(--accent);
         flex-shrink: 0;
         margin-top: 1px;
+      }
+      .note-mode-popover {
+        position: fixed;
+        z-index: 2147483642;
+        min-width: 124px;
+        padding: 4px;
+        border-radius: 12px;
+        border: 1px solid var(--glass-border);
+        background: linear-gradient(155deg, rgba(250, 252, 255, 0.92) 0%, rgba(238, 243, 250, 0.86) 100%);
+        backdrop-filter: blur(26px) saturate(180%);
+        -webkit-backdrop-filter: blur(26px) saturate(180%);
+        box-shadow:
+          0 16px 36px -10px rgba(15, 23, 42, 0.22),
+          0 4px 12px -2px rgba(15, 23, 42, 0.08),
+          inset 0 1px 1px rgba(255, 255, 255, 0.92);
+        display: none;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .note-mode-popover.is-open {
+        display: flex;
+      }
+      .ov-root.is-dark .note-mode-popover,
+      .ov-root.is-dark[data-theme="glass"] .note-mode-popover {
+        background: linear-gradient(155deg, rgba(44, 49, 60, 0.92) 0%, rgba(28, 32, 41, 0.88) 100%);
+        box-shadow:
+          0 20px 44px -10px rgba(0, 0, 0, 0.62),
+          inset 0 1px 1px rgba(255, 255, 255, 0.16);
+      }
+      .note-mode-option {
+        appearance: none;
+        border: none;
+        background: transparent;
+        color: var(--fg);
+        width: 100%;
+        padding: 6px 9px;
+        border-radius: 8px;
+        font-family: inherit;
+        font-size: 11.5px;
+        font-weight: 500;
+        text-align: left;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+        transition: background 0.12s ease, color 0.12s ease;
+      }
+      .note-mode-option:hover {
+        background: var(--hover);
+      }
+      .note-mode-option.is-active,
+      .ov-root[data-theme="glass"] .note-mode-option.is-active {
+        background: #0A7AFF;
+        color: #FFFFFF;
+        font-weight: 600;
+      }
+      .ov-root.is-dark .note-mode-option.is-active,
+      .ov-root.is-dark[data-theme="glass"] .note-mode-option.is-active {
+        background: #64D2FF;
+        color: #0F172A;
+      }
+      .note-mode-check {
+        width: 12px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        font-size: 11px;
+        font-weight: 700;
+      }
+      .note-mode-opt-label {
+        flex: 1;
+        min-width: 0;
+      }
+      .ov-root[data-theme="apollo"] .note-mode-popover {
+        background: #EBE6D8;
+        border: 1.5px solid #3C3A34;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        box-shadow: 0 4px 0 rgba(60, 58, 52, 0.28), 0 12px 26px rgba(35, 45, 48, 0.22);
+      }
+      .ov-root[data-theme="apollo"] .note-mode-option {
+        color: #232D30;
+      }
+      .ov-root[data-theme="apollo"] .note-mode-option:hover {
+        background: rgba(45, 110, 150, 0.12);
+      }
+      .ov-root[data-theme="apollo"] .note-mode-option.is-active {
+        background: #2D6E96;
+        color: #F6F2E4;
+      }
+      .ov-root.is-dark[data-theme="apollo"] .note-mode-popover {
+        background: #232D30;
+        border: 1.5px solid rgba(108, 232, 164, 0.48);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        box-shadow: 0 4px 0 rgba(12, 18, 20, 0.72), 0 16px 36px -10px rgba(0, 0, 0, 0.56);
+      }
+      .ov-root.is-dark[data-theme="apollo"] .note-mode-option {
+        color: #F6F2E4;
+      }
+      .ov-root.is-dark[data-theme="apollo"] .note-mode-option:hover {
+        background: rgba(108, 232, 164, 0.14);
+      }
+      .ov-root.is-dark[data-theme="apollo"] .note-mode-option.is-active {
+        background: #6CE8A4;
+        color: #161E21;
+      }
+      .ov-root[data-theme="mint"] .note-mode-popover {
+        background: #FAF6E6;
+        border: 1.5px solid #234A42;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        box-shadow: 0 4px 0 rgba(35, 74, 66, 0.28), 0 12px 26px rgba(29, 59, 53, 0.20);
+      }
+      .ov-root[data-theme="mint"] .note-mode-option {
+        color: #1D3B35;
+      }
+      .ov-root[data-theme="mint"] .note-mode-option:hover {
+        background: rgba(79, 140, 124, 0.14);
+      }
+      .ov-root[data-theme="mint"] .note-mode-option.is-active {
+        background: #4F8C7C;
+        color: #FAF6E6;
+      }
+      .ov-root.is-dark[data-theme="mint"] .note-mode-popover {
+        background: #19322C;
+        border: 1.5px solid #7EC5A9;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        box-shadow: 0 4px 0 rgba(8, 20, 17, 0.66), 0 16px 36px -10px rgba(0, 0, 0, 0.54);
+      }
+      .ov-root.is-dark[data-theme="mint"] .note-mode-option {
+        color: #F6F2DF;
+      }
+      .ov-root.is-dark[data-theme="mint"] .note-mode-option:hover {
+        background: rgba(126, 197, 169, 0.16);
+      }
+      .ov-root.is-dark[data-theme="mint"] .note-mode-option.is-active {
+        background: #7EC5A9;
+        color: #132622;
+      }
+      .ov-root[data-theme="sky"] .note-mode-popover {
+        background: #FBF7EC;
+        border: 1.5px solid #B8733B;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        box-shadow: 0 4px 0 rgba(184, 115, 59, 0.28), 0 12px 26px rgba(28, 58, 78, 0.20);
+      }
+      .ov-root[data-theme="sky"] .note-mode-option {
+        color: #1C3A4E;
+      }
+      .ov-root[data-theme="sky"] .note-mode-option:hover {
+        background: rgba(43, 120, 169, 0.12);
+      }
+      .ov-root[data-theme="sky"] .note-mode-option.is-active {
+        background: #2B78A9;
+        color: #FBF7EC;
+      }
+      .ov-root.is-dark[data-theme="sky"] .note-mode-popover {
+        background: #18303D;
+        border: 1.5px solid #C98449;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        box-shadow: 0 4px 0 rgba(10, 22, 30, 0.62), 0 16px 36px -10px rgba(0, 0, 0, 0.54);
+      }
+      .ov-root.is-dark[data-theme="sky"] .note-mode-option {
+        color: #FAF5E8;
+      }
+      .ov-root.is-dark[data-theme="sky"] .note-mode-option:hover {
+        background: rgba(127, 181, 216, 0.16);
+      }
+      .ov-root.is-dark[data-theme="sky"] .note-mode-option.is-active {
+        background: #7FB5D8;
+        color: #13242E;
       }
       .send-pill-btn {
         appearance: none;
@@ -2495,12 +3351,35 @@ export function createDesktopAnnotatorController({
     }, durationMs);
   }
 
+  function applyUiThemeAttr() {
+    try {
+      document.documentElement?.setAttribute?.(THEME_ROOT_ATTR, uiTheme);
+    } catch {}
+    if (editorHost) editorHost.setAttribute('data-theme', uiTheme);
+    const ovRoot = overlayShadow?.querySelector?.('.ov-root');
+    if (ovRoot) ovRoot.setAttribute('data-theme', uiTheme);
+    for (const host of blockSlots.values()) {
+      const sr = host?.shadowRoot?.querySelector?.('.slot-root');
+      if (sr) sr.setAttribute('data-theme', uiTheme);
+    }
+    for (const entry of enhancedBubbleViews.values()) {
+      const sb = entry?.hostEl?.shadowRoot?.querySelector?.('.sb-root');
+      if (sb) sb.setAttribute('data-theme', uiTheme);
+    }
+  }
+
+  function setUiTheme(nextTheme) {
+    uiTheme = normalizeAnnotTheme(nextTheme);
+    applyUiThemeAttr();
+  }
+
   function syncThemeClass() {
     const isDark = typeof detectDarkTheme === 'function' ? Boolean(detectDarkTheme()) : false;
     if (document.documentElement) {
       if (isDark) document.documentElement.setAttribute('data-ag-annot-dark', '1');
       else document.documentElement.removeAttribute('data-ag-annot-dark');
     }
+    applyUiThemeAttr();
     if (isDark === lastDark) return;
     lastDark = isDark;
     const ovRoot = overlayShadow?.querySelector('.ov-root');
@@ -2542,6 +3421,7 @@ export function createDesktopAnnotatorController({
             <div class="panel-card"></div>
             <div class="dock-bar"></div>
           </div>
+          <div class="note-mode-popover" role="listbox" data-ag-zh-ui="1"></div>
         </div>
       `;
 
@@ -2583,6 +3463,7 @@ export function createDesktopAnnotatorController({
       document.body.appendChild(overlayHost);
       lastDark = null;
       syncThemeClass();
+      applyUiThemeAttr();
     }
     if (!editorHost || !editorHost.isConnected) {
       document.querySelectorAll(`[${EDITOR_ATTR}="1"]`).forEach((n) => n.remove());
@@ -2600,6 +3481,7 @@ export function createDesktopAnnotatorController({
       document.body.appendChild(editorHost);
       lastDark = null;
       syncThemeClass();
+      applyUiThemeAttr();
     }
   }
 
@@ -2700,15 +3582,109 @@ export function createDesktopAnnotatorController({
     };
   }
 
-  function clearPaneReserve() {
-    if (shiftedPaneEl) {
+  function cancelDockPositionSync() {
+    if (dockPosSyncRaf !== null) {
       try {
-        shiftedPaneEl.removeAttribute('data-ag-annot-pane-shifted');
-        shiftedPaneEl.style?.removeProperty?.('--ag-annot-reserve');
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(dockPosSyncRaf);
+        else clearTimeout(dockPosSyncRaf);
+      } catch {}
+      dockPosSyncRaf = null;
+    }
+    dockPosSyncUntil = 0;
+  }
+
+  function startDockPositionSync(durationMs = 280) {
+    if (typeof requestAnimationFrame !== 'function') return;
+    const getNow = () =>
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+    dockPosSyncUntil = Math.max(dockPosSyncUntil, getNow() + durationMs);
+    if (dockPosSyncInStep || dockPosSyncRaf !== null) return;
+
+    let awaitingFrame = false;
+    const scheduleNext = () => {
+      awaitingFrame = true;
+      const handle = requestAnimationFrame(step);
+      if (awaitingFrame) {
+        dockPosSyncRaf = handle;
+      }
+    };
+    const step = () => {
+      awaitingFrame = false;
+      if (dockPosSyncInStep) {
+        dockPosSyncRaf = null;
+        dockPosSyncUntil = 0;
+        return;
+      }
+      dockPosSyncInStep = true;
+      dockPosSyncRaf = null;
+      try {
+        if (!mounted || !enabled) {
+          dockPosSyncUntil = 0;
+          return;
+        }
+        positionDockAboveComposer();
+        if (editingId) positionEditorPopover();
+        if (getNow() < dockPosSyncUntil) {
+          scheduleNext();
+        } else {
+          dockPosSyncUntil = 0;
+        }
+      } finally {
+        dockPosSyncInStep = false;
+      }
+    };
+
+    scheduleNext();
+  }
+
+  function ensureDockLayoutObserver() {
+    if (typeof ResizeObserver !== 'function') return;
+    const targets = [findChatPaneElement(), findMainComposerContainer()].filter(Boolean);
+    if (
+      dockResizeObserver &&
+      targets.length === observedDockTargets.size &&
+      targets.every((t) => observedDockTargets.has(t))
+    ) {
+      return;
+    }
+    if (dockResizeObserver) {
+      try {
+        dockResizeObserver.disconnect();
+      } catch {}
+      dockResizeObserver = null;
+    }
+    observedDockTargets.clear();
+    if (targets.length === 0) return;
+    dockResizeObserver = new ResizeObserver(() => {
+      if (!mounted || !enabled) return;
+      positionDockAboveComposer();
+      if (editingId) positionEditorPopover();
+    });
+    for (const target of targets) {
+      try {
+        dockResizeObserver.observe(target);
+        observedDockTargets.add(target);
+      } catch {}
+    }
+  }
+
+  function clearPaneReserve() {
+    const prevPane = shiftedPaneEl;
+    if (prevPane) {
+      try {
+        prevPane.removeAttribute('data-ag-annot-pane-shifted');
+        prevPane.style?.removeProperty?.('--ag-annot-reserve');
+        void prevPane.offsetWidth;
       } catch {}
       shiftedPaneEl = null;
     }
     lastPaneGeoKey = '';
+    positionDockAboveComposer();
+    if (mounted && enabled) {
+      startDockPositionSync(280);
+    }
   }
 
   function applyPaneReserve(paneEl, reservePx) {
@@ -2724,6 +3700,8 @@ export function createDesktopAnnotatorController({
       paneEl.style?.setProperty?.('--ag-annot-reserve', `${Math.round(reservePx)}px`);
       paneEl.setAttribute('data-ag-annot-pane-shifted', '1');
     } catch {}
+    ensureDockLayoutObserver();
+    startDockPositionSync(280);
   }
 
   function positionHoverButtonForBlock(blockEl) {
@@ -3521,6 +4499,7 @@ export function createDesktopAnnotatorController({
   }
 
   function finishCurrentEditing({ keepPaneReserve = false, immediateStopVoice = false } = {}) {
+    closeNoteModeMenu();
     pendingBlockClickDown = null;
     if (voiceSession && (!voiceSession.stopping || immediateStopVoice)) {
       stopVoiceInput({ immediate: Boolean(immediateStopVoice), keepEditorDetached: true });
@@ -3687,16 +4666,129 @@ export function createDesktopAnnotatorController({
     return quoteMode;
   }
 
+  function getNoteModeLabel(mode, isZh) {
+    if (mode === 'none') return isZh ? '仅发批注' : 'Note only';
+    if (mode === 'full') return isZh ? '完整原文' : 'Full quote';
+    return isZh ? '精简定位' : 'Short anchor';
+  }
+
   function renderNoteModeSelectHtml(note, className, isZh) {
     const eff = getEffectiveNoteMode(note);
     const quotedCls = eff !== 'none' ? ' is-quoted' : '';
-    return `
-      <select class="${className}${quotedCls}" data-ag-zh-ui="1" data-action="note-quote-mode" data-note-id="${escapeHtml(note.id)}" title="${isZh ? '单独设置这条批注的发送方式（默认精简定位）' : 'Per-note send format (Short anchor by default)'}">
-        <option value="anchor"${eff === 'anchor' ? ' selected' : ''}>${isZh ? '精简定位' : 'Short anchor'}</option>
-        <option value="none"${eff === 'none' ? ' selected' : ''}>${isZh ? '仅发批注' : 'Note only'}</option>
-        <option value="full"${eff === 'full' ? ' selected' : ''}>${isZh ? '完整原文' : 'Full quote'}</option>
-      </select>
-    `;
+    const label = getNoteModeLabel(eff, isZh);
+    return `<button type="button" class="${className}${quotedCls}" data-ag-zh-ui="1" data-action="note-quote-mode" data-note-id="${escapeHtml(note.id)}" data-mode="${eff}" aria-haspopup="listbox" aria-expanded="false" title="${isZh ? '单独设置这条批注的发送方式（默认精简定位）' : 'Per-note send format (Short anchor by default)'}"><span class="ag-mode-label">${label}</span></button>`;
+  }
+
+  function closeNoteModeMenu() {
+    const prev = activeNoteModeMenu;
+    activeNoteModeMenu = null;
+    if (prev?.triggerEl) {
+      try {
+        prev.triggerEl.setAttribute?.('aria-expanded', 'false');
+      } catch {}
+    }
+    const popover = overlayShadow?.querySelector?.('.note-mode-popover');
+    if (popover) {
+      popover.classList?.remove?.('is-open');
+      popover.innerHTML = '';
+    }
+  }
+
+  function openNoteModeMenu(triggerEl, noteId, source) {
+    if (!triggerEl || !noteId || !store) return;
+    if (
+      activeNoteModeMenu &&
+      activeNoteModeMenu.noteId === noteId &&
+      activeNoteModeMenu.triggerEl === triggerEl
+    ) {
+      closeNoteModeMenu();
+      return;
+    }
+    closeNoteModeMenu();
+    ensureHostInfrastructure();
+    const popover = overlayShadow?.querySelector?.('.note-mode-popover');
+    const note = store.getById?.(noteId);
+    if (!popover || !note) return;
+
+    const isZh = lang === 'zh';
+    const eff = getEffectiveNoteMode(note);
+    const modes = ['anchor', 'none', 'full'];
+    popover.innerHTML = modes
+      .map((mode) => {
+        const active = eff === mode;
+        const label = getNoteModeLabel(mode, isZh);
+        return `<button type="button" role="option" class="note-mode-option${active ? ' is-active' : ''}" data-note-mode-opt="${mode}" aria-selected="${active ? 'true' : 'false'}"><span class="note-mode-check">${active ? '✓' : ''}</span><span class="note-mode-opt-label">${escapeHtml(label)}</span></button>`;
+      })
+      .join('');
+
+    popover.classList?.add?.('is-open');
+    popover.style.position = 'fixed';
+    popover.style.zIndex = '2147483642';
+
+    const rect = typeof triggerEl.getBoundingClientRect === 'function' ? triggerEl.getBoundingClientRect() : null;
+    const hasRect = Boolean(rect && (rect.width > 0 || rect.height > 0 || rect.top > 0 || rect.left > 0));
+    if (hasRect) {
+      const vw = Number(window?.innerWidth) || 1200;
+      const vh = Number(window?.innerHeight) || 800;
+      const maxLeft = Math.max(8, vw - 136);
+      const left = Math.max(8, Math.min(maxLeft, Math.round(rect.left)));
+      const measuredH = popover.offsetHeight || popover.getBoundingClientRect?.().height || 0;
+      const popH = measuredH > 0 ? measuredH : 108;
+      const top =
+        vh - rect.bottom < 124
+          ? Math.max(8, Math.round(rect.top - popH - 5))
+          : Math.max(8, Math.round(rect.bottom + 5));
+      popover.style.left = `${left}px`;
+      popover.style.top = `${top}px`;
+    } else {
+      popover.style.left = '16px';
+      popover.style.top = '16px';
+    }
+
+    triggerEl.setAttribute?.('aria-expanded', 'true');
+    activeNoteModeMenu = { noteId, triggerEl, source };
+
+    popover.querySelectorAll?.('[data-note-mode-opt]')?.forEach((optBtn) => {
+      optBtn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      optBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nextMode = optBtn.getAttribute('data-note-mode-opt');
+        if (!nextMode) return;
+        store.setNoteQuoteMode?.(noteId, nextMode);
+        lastInjectedPayload = '';
+        lastInjectedExtraText = '';
+        lastInjectedConvId = null;
+        lastInjectedSnapshot = null;
+
+        triggerEl.setAttribute?.('data-mode', nextMode);
+        triggerEl.classList?.toggle?.('is-quoted', nextMode !== 'none');
+        const labelEl = triggerEl.querySelector?.('.ag-mode-label');
+        if (labelEl) labelEl.textContent = getNoteModeLabel(nextMode, lang === 'zh');
+
+        closeNoteModeMenu();
+
+        if (source === 'editor') {
+          if (editorHost && editingId === noteId) {
+            const editorModeBtn = editorHost.querySelector?.('[data-action="note-quote-mode"]');
+            if (editorModeBtn && editorModeBtn !== triggerEl) {
+              editorModeBtn.setAttribute?.('data-mode', nextMode);
+              editorModeBtn.classList?.toggle?.('is-quoted', nextMode !== 'none');
+              const edLabel = editorModeBtn.querySelector?.('.ag-mode-label');
+              if (edLabel) edLabel.textContent = getNoteModeLabel(nextMode, lang === 'zh');
+            }
+          }
+          renderDock();
+        } else if (source === 'slot') {
+          renderInlineSlots();
+          renderDock();
+        } else if (source === 'panel') {
+          renderAll();
+        }
+      });
+    });
   }
 
   function renderEditorPopover(focusTextarea = false) {
@@ -3824,16 +4916,13 @@ export function createDesktopAnnotatorController({
     }
 
     if (modeSelect) {
-      modeSelect.addEventListener('change', (e) => {
+      modeSelect.addEventListener('mousedown', (e) => {
+        e.preventDefault();
         e.stopPropagation();
-        const nextMode = modeSelect.value;
-        store.setNoteQuoteMode?.(noteId, nextMode);
-        modeSelect.classList.toggle('is-quoted', nextMode !== 'none');
-        lastInjectedPayload = '';
-        lastInjectedExtraText = '';
-        lastInjectedConvId = null;
-        lastInjectedSnapshot = null;
-        renderDock();
+      });
+      modeSelect.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openNoteModeMenu(modeSelect, noteId, 'editor');
       });
     }
 
@@ -3991,6 +5080,10 @@ export function createDesktopAnnotatorController({
           renderAll();
         } else if (e.key === 'Escape') {
           e.preventDefault();
+          if (activeNoteModeMenu) {
+            closeNoteModeMenu();
+            return;
+          }
           finishCurrentEditing();
           renderAll();
         }
@@ -4215,6 +5308,7 @@ export function createDesktopAnnotatorController({
         sr.innerHTML = `<style>${buildSlotStyles()}</style><div class="slot-root"></div>`;
         blockSlots.set(blockKey, host);
         blockSlotRenderKeys.delete(blockKey);
+        applyUiThemeAttr();
       }
       attachSlotAfterBlock(blockEl, host);
 
@@ -4222,6 +5316,7 @@ export function createDesktopAnnotatorController({
       const root = sr?.querySelector('.slot-root');
       if (!root) continue;
       root.classList.toggle('is-dark', isDark);
+      root.setAttribute('data-theme', uiTheme);
 
       const slotRenderKey = JSON.stringify([
         lang,
@@ -4292,20 +5387,15 @@ export function createDesktopAnnotatorController({
       });
     });
 
-    root.querySelectorAll('[data-action="note-quote-mode"]').forEach((sel) => {
-      sel.addEventListener('click', (e) => e.stopPropagation());
-      sel.addEventListener('mousedown', (e) => e.stopPropagation());
-      sel.addEventListener('change', (e) => {
+    root.querySelectorAll('[data-action="note-quote-mode"]').forEach((btn) => {
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
         e.stopPropagation();
-        const noteId = sel.getAttribute('data-note-id');
-        const nextMode = sel.value;
-        store.setNoteQuoteMode?.(noteId, nextMode);
-        sel.classList.toggle('is-quoted', nextMode !== 'none');
-        lastInjectedPayload = '';
-        lastInjectedExtraText = '';
-        lastInjectedConvId = null;
-        lastInjectedSnapshot = null;
-        renderDock();
+      });
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const noteId = btn.getAttribute('data-note-id');
+        openNoteModeMenu(btn, noteId, 'slot');
       });
     });
 
@@ -4487,6 +5577,7 @@ export function createDesktopAnnotatorController({
     const root = sr?.querySelector('.sb-root');
     if (!root) return;
     root.classList.toggle('is-dark', isDark);
+    root.setAttribute('data-theme', uiTheme);
 
     const isZh = (parsed.lang || lang) === 'zh';
     const showNums = parsed.items.length > 1;
@@ -4583,7 +5674,10 @@ export function createDesktopAnnotatorController({
       const renderKey = `${lang}:${rawText}`;
       if (existing && existing.hostEl?.isConnected && existing.renderKey === renderKey) {
         const sb = existing.hostEl.shadowRoot?.querySelector('.sb-root');
-        if (sb) sb.classList.toggle('is-dark', isDark);
+        if (sb) {
+          sb.classList.toggle('is-dark', isDark);
+          sb.setAttribute('data-theme', uiTheme);
+        }
         continue;
       }
 
@@ -4605,6 +5699,7 @@ export function createDesktopAnnotatorController({
       };
       enhancedBubbleViews.set(rawEl, entry);
       renderSentBubbleCard(entry, parsed, isDark);
+      applyUiThemeAttr();
     }
   }
 
@@ -4672,6 +5767,7 @@ export function createDesktopAnnotatorController({
     ]);
 
     dockWrap.classList.add('is-open');
+    ensureDockLayoutObserver();
     if (dockRenderKey === lastDockRenderKey) {
       positionDockAboveComposer();
       syncComposerSendState();
@@ -4883,19 +5979,15 @@ export function createDesktopAnnotatorController({
         renderAll();
       });
     });
-    panelCard.querySelectorAll('[data-action="note-quote-mode"]').forEach((sel) => {
-      sel.addEventListener('click', (e) => e.stopPropagation());
-      sel.addEventListener('mousedown', (e) => e.stopPropagation());
-      sel.addEventListener('change', (e) => {
+    panelCard.querySelectorAll('[data-action="note-quote-mode"]').forEach((btn) => {
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
         e.stopPropagation();
-        const noteId = sel.getAttribute('data-note-id');
-        const nextMode = sel.value;
-        store.setNoteQuoteMode?.(noteId, nextMode);
-        lastInjectedPayload = '';
-        lastInjectedExtraText = '';
-        lastInjectedConvId = null;
-        lastInjectedSnapshot = null;
-        renderAll();
+      });
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const noteId = btn.getAttribute('data-note-id');
+        openNoteModeMenu(btn, noteId, 'panel');
       });
     });
     panelCard.querySelectorAll('[data-action="memo-edit"]').forEach((card) => {
@@ -5518,6 +6610,15 @@ export function createDesktopAnnotatorController({
   function onDocPointerDown(e) {
     if (!enabled || !store) return;
     const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
+    if (activeNoteModeMenu) {
+      const popover = overlayShadow?.querySelector?.('.note-mode-popover');
+      const trig = activeNoteModeMenu.triggerEl;
+      const hitPopover = Boolean(popover && (path.includes(popover) || e.target === popover || popover.contains?.(e.target)));
+      const hitTrigger = Boolean(trig && (path.includes(trig) || e.target === trig || trig.contains?.(e.target)));
+      if (!hitPopover && !hitTrigger) {
+        closeNoteModeMenu();
+      }
+    }
     if (!path.includes(overlayHost)) {
       hideSelButton();
       if (quoteMenuOpen) {
@@ -5587,6 +6688,12 @@ export function createDesktopAnnotatorController({
 
   function onDocKeyDown(e) {
     if (!enabled || !store || sendingLock) return;
+    if (e.key === 'Escape' && activeNoteModeMenu) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeNoteModeMenu();
+      return;
+    }
     // 如果焦点在我们的批注编辑器里，绝不干预
     if (editorHost && (e.target === editorHost || editorHost.contains?.(e.target))) return;
     if (e.key === 'Escape') {
@@ -5819,6 +6926,7 @@ export function createDesktopAnnotatorController({
 
   function cleanup() {
     mounted = false;
+    closeNoteModeMenu();
     pendingBlockClickDown = null;
     clearPostVoiceGuard();
     lastCleanVoiceBaseline = null;
@@ -5826,6 +6934,14 @@ export function createDesktopAnnotatorController({
     clearMainComposerVoiceMask();
     finishCurrentEditing({ immediateStopVoice: true });
     clearPaneReserve();
+    if (dockResizeObserver) {
+      try {
+        dockResizeObserver.disconnect();
+      } catch {}
+      dockResizeObserver = null;
+    }
+    observedDockTargets.clear();
+    cancelDockPositionSync();
     clearHoveredBlock();
     hideSelButton();
     clearComposerSendState();
@@ -5894,6 +7010,7 @@ export function createDesktopAnnotatorController({
           el.removeAttribute('data-ag-annot-flash');
         });
       document.documentElement?.removeAttribute('data-ag-annot-dark');
+      document.documentElement?.removeAttribute?.(THEME_ROOT_ATTR);
       styleEl?.remove();
       overlayHost?.remove();
       editorHost?.remove();
@@ -5938,10 +7055,12 @@ export function createDesktopAnnotatorController({
     start,
     setEnabled,
     setLang,
+    setUiTheme,
     syncTheme: syncThemeClass,
     syncConversation,
     onDomMutations,
     cleanup,
+    destroy: cleanup,
     getStore: () => store,
     isPanelOpen,
     addExternalNote,

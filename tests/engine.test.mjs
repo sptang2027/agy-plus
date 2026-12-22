@@ -3,6 +3,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { MAIN_FINGERPRINT, MAIN_OVERLAY, SWARM_FINGERPRINT, SWARM_OVERLAY } from '../mac/bin/overlays.generated.mjs';
 import { formatCompactDuration, formatDuration, translateDynamic, translateWithShortcut } from '../src/runtime/rules.js';
+import { buildArtifacts } from '../tools/build.mjs';
 
 // ========== 1. 动态规则纯函数测试 ==========
 test('动态规则：耗时、工具摘要、额度、权限与快捷键后缀', () => {
@@ -561,34 +562,684 @@ test('深浅色主题守卫：透明背景 rgba(0, 0, 0, 0) 的浅色窗口绝�
     vm.runInNewContext(MAIN_OVERLAY, env.sandbox);
     const toggleBtn = env.body.childNodes.find((el) => el.tagName === 'BUTTON' && el.getAttribute('data-ag-zh-ui') === '1');
     assert.ok(toggleBtn, '应挂载中英切换胶囊');
-    const zhSeg = toggleBtn.childNodes.find((el) => el.textContent === '中');
-    assert.ok(zhSeg, '应包含中文段');
-    return zhSeg.style.color;
+    return toggleBtn.style.borderColor;
   };
 
-  // 浅色 Antigravity 窗口：body 透明 + theme-light → 必须判为浅色 (#0A7AFF)
+  // 浅色 Antigravity 窗口：body 透明 + theme-light → 必须判为浅色 (#3C3A34)
   assert.equal(
     runWithTheme({ bodyClass: 'theme-standalone theme-light', bg: 'rgba(0, 0, 0, 0)', color: 'rgb(0, 0, 0)', colorScheme: 'light' }),
-    '#0A7AFF',
+    '#3C3A34',
     '透明背景 + theme-light 窗口必须判为浅色模式'
   );
 
   // 即使没有显式类名与 color-scheme，只要背景透明且正文文字为黑色 → 仍判为浅色
   assert.equal(
     runWithTheme({ bodyClass: '', bg: 'rgba(0, 0, 0, 0)', color: 'rgb(20, 24, 30)', colorScheme: 'normal' }),
-    '#0A7AFF',
+    '#3C3A34',
     '透明背景 + 深色前景色必须判为浅色模式'
   );
 
-  // 深色窗口：theme-dark 或深色实底 → 必须判为深色 (#64D2FF)
+  // 深色窗口：theme-dark 或深色实底 → 必须判为深色 (rgba(108, 232, 164, 0.44))
   assert.equal(
     runWithTheme({ bodyClass: 'theme-standalone theme-dark', bg: 'rgba(0, 0, 0, 0)', color: 'rgb(240, 244, 248)', colorScheme: 'dark' }),
-    '#64D2FF',
+    'rgba(108, 232, 164, 0.44)',
     'theme-dark 窗口必须判为深色模式'
   );
   assert.equal(
     runWithTheme({ bodyClass: '', bg: 'rgb(24, 24, 27)', color: 'rgb(240, 244, 248)', colorScheme: '' }),
-    '#64D2FF',
+    'rgba(108, 232, 164, 0.44)',
     '深色实底背景必须判为深色模式'
   );
+
+  // 浅色窗口切换 5 套内置主题时，切换胶囊描边应随主题切换
+  const themeEnv = createMiniDom();
+  themeEnv.body.className = 'theme-standalone theme-light';
+  themeEnv.sandbox.getComputedStyle = () => ({ backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(0, 0, 0)', colorScheme: 'light' });
+  vm.runInNewContext(MAIN_OVERLAY, themeEnv.sandbox);
+  const toggleBtn = themeEnv.body.childNodes.find((el) => el.tagName === 'BUTTON' && el.getAttribute('data-ag-zh-ui') === '1');
+  assert.ok(toggleBtn, '应挂载中英切换胶囊');
+
+  const expectedBorders = [
+    ['mint', '#234A42'],
+    ['sky', '#B8733B'],
+    ['glass', 'rgba(128, 136, 148, 0.34)'],
+    ['apollo', '#3C3A34'],
+    ['mix', '#3C3A34'],
+  ];
+  for (const [themeId, expectedBorder] of expectedBorders) {
+    themeEnv.window.__agZhSetUiTheme(themeId);
+    assert.equal(toggleBtn.style.borderColor, expectedBorder, `浅色窗口切换至 ${themeId} 主题后描边应为 ${expectedBorder}`);
+  }
+});
+
+function createDockTestEnv() {
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const storageData = new Map();
+
+  class DockNode {
+    constructor(nodeType) {
+      this.nodeType = nodeType;
+      this.parentNode = null;
+      this.childNodes = [];
+      this.isConnected = true;
+    }
+    get parentElement() {
+      return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+    }
+    get children() {
+      return this.childNodes.filter((c) => c.nodeType === 1);
+    }
+    get firstChild() {
+      return this.childNodes[0] || null;
+    }
+    get firstElementChild() {
+      return this.children[0] || null;
+    }
+    get lastElementChild() {
+      const kids = this.children;
+      return kids[kids.length - 1] || null;
+    }
+    get nextElementSibling() {
+      if (!this.parentNode) return null;
+      const kids = this.parentNode.children;
+      const idx = kids.indexOf(this);
+      return idx >= 0 && idx + 1 < kids.length ? kids[idx + 1] : null;
+    }
+    appendChild(child) {
+      if (child.parentNode) child.remove();
+      child.parentNode = this;
+      child.isConnected = true;
+      this.childNodes.push(child);
+      return child;
+    }
+    insertBefore(child, refNode) {
+      if (child.parentNode) child.remove();
+      child.parentNode = this;
+      child.isConnected = true;
+      if (!refNode) {
+        this.childNodes.push(child);
+        return child;
+      }
+      const idx = this.childNodes.indexOf(refNode);
+      if (idx >= 0) this.childNodes.splice(idx, 0, child);
+      else this.childNodes.push(child);
+      return child;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      if (idx !== -1) this.parentNode.childNodes.splice(idx, 1);
+      this.parentNode = null;
+      this.isConnected = false;
+    }
+    getRootNode() {
+      let cur = this;
+      while (cur.parentNode) cur = cur.parentNode;
+      return cur;
+    }
+  }
+
+  class DockText extends DockNode {
+    constructor(val) {
+      super(3);
+      this.nodeValue = val;
+    }
+  }
+
+  function matchesSingle(el, sel) {
+    const s = sel.trim();
+    if (!s || el.nodeType !== 1) return false;
+    if (s.includes(' ')) {
+      const parts = s.split(/\s+/);
+      if (!matchesSingle(el, parts[parts.length - 1])) return false;
+      let p = el.parentElement;
+      const pSel = parts.slice(0, -1).join(' ');
+      while (p) {
+        if (matchesSingle(p, pSel)) return true;
+        p = p.parentElement;
+      }
+      return false;
+    }
+    if (s.startsWith('.')) return el.classList.contains(s.slice(1));
+    const attrEq = s.match(/^\[([^=\]]+)="([^"]*)"\]$/);
+    if (attrEq) return el.getAttribute(attrEq[1]) === attrEq[2];
+    const attrHas = s.match(/^\[([^=\]]+)\]$/);
+    if (attrHas) return el.attrs.has(attrHas[1]);
+    return el.tagName === s.toUpperCase();
+  }
+
+  class DockElement extends DockNode {
+    constructor(tagName) {
+      super(1);
+      this.tagName = String(tagName).toUpperCase();
+      this.attrs = new Map();
+      this.style = {};
+      this.listeners = new Map();
+      this.classSet = new Set();
+      this._rect = null;
+      this._innerHTML = '';
+      this.classList = {
+        add: (...cls) => cls.forEach((c) => c && this.classSet.add(c)),
+        remove: (...cls) => cls.forEach((c) => this.classSet.delete(c)),
+        toggle: (c, force) => {
+          const on = force === undefined ? !this.classSet.has(c) : Boolean(force);
+          if (on) this.classSet.add(c);
+          else this.classSet.delete(c);
+          return on;
+        },
+        contains: (c) => this.classSet.has(c),
+      };
+    }
+    get className() {
+      return [...this.classSet].join(' ');
+    }
+    set className(val) {
+      this.classSet = new Set(String(val || '').split(/\s+/).filter(Boolean));
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    removeAttribute(k) {
+      this.attrs.delete(k);
+    }
+    hasAttribute(k) {
+      return this.attrs.has(k);
+    }
+    set lang(v) {
+      this.setAttribute('lang', v);
+    }
+    get lang() {
+      return this.getAttribute('lang') || '';
+    }
+    set textContent(v) {
+      this.childNodes = [];
+      if (v !== '') this.appendChild(new DockText(String(v)));
+    }
+    get textContent() {
+      return this.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join('');
+    }
+    set innerHTML(val) {
+      const html = String(val ?? '');
+      this._innerHTML = html;
+      this.childNodes = [];
+      if (!html) return;
+
+      const VOID_TAGS = new Set([
+        'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+        'link', 'meta', 'param', 'source', 'track', 'wbr',
+        'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse',
+      ]);
+      const RAW_TEXT_TAGS = new Set(['style', 'script']);
+      const ATTR_RE = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+      const stack = [this];
+      let i = 0;
+
+      while (i < html.length) {
+        const lt = html.indexOf('<', i);
+        if (lt === -1) {
+          const text = html.slice(i);
+          if (text.trim()) stack[stack.length - 1].appendChild(new DockText(text));
+          break;
+        }
+        if (lt > i) {
+          const text = html.slice(i, lt);
+          if (text.trim()) stack[stack.length - 1].appendChild(new DockText(text));
+        }
+        if (html.startsWith('<!--', lt)) {
+          const endComment = html.indexOf('-->', lt + 4);
+          i = endComment === -1 ? html.length : endComment + 3;
+          continue;
+        }
+        if (html[lt + 1] === '/') {
+          const gt = html.indexOf('>', lt + 2);
+          if (gt === -1) break;
+          const closeTag = html.slice(lt + 2, gt).trim().toUpperCase();
+          for (let s = stack.length - 1; s >= 1; s -= 1) {
+            if (stack[s].tagName === closeTag) {
+              stack.length = s;
+              break;
+            }
+          }
+          i = gt + 1;
+          continue;
+        }
+        let gt = -1;
+        let quote = '';
+        for (let p = lt + 1; p < html.length; p += 1) {
+          const ch = html[p];
+          if (quote) {
+            if (ch === quote) quote = '';
+          } else if (ch === '"' || ch === "'") {
+            quote = ch;
+          } else if (ch === '>') {
+            gt = p;
+            break;
+          }
+        }
+        if (gt === -1) break;
+        let rawTag = html.slice(lt + 1, gt).trim();
+        const selfClosing = rawTag.endsWith('/');
+        if (selfClosing) rawTag = rawTag.slice(0, -1).trim();
+        const tagMatch = rawTag.match(/^([a-zA-Z0-9:-]+)([\s\S]*)$/);
+        if (!tagMatch) {
+          i = gt + 1;
+          continue;
+        }
+        const tagLower = tagMatch[1].toLowerCase();
+        const attrStr = tagMatch[2] || '';
+        const el = new DockElement(tagLower);
+        ATTR_RE.lastIndex = 0;
+        let am;
+        while ((am = ATTR_RE.exec(attrStr)) !== null) {
+          const name = am[1];
+          const v = am[2] ?? am[3] ?? am[4] ?? '';
+          if (name === 'class') el.className = v;
+          else el.setAttribute(name, v);
+        }
+        stack[stack.length - 1].appendChild(el);
+        i = gt + 1;
+        if (!selfClosing && RAW_TEXT_TAGS.has(tagLower)) {
+          const closeRe = new RegExp(`</\\s*${tagLower}\\s*>`, 'i');
+          const rest = html.slice(i);
+          const cm = closeRe.exec(rest);
+          if (cm) {
+            el.appendChild(new DockText(rest.slice(0, cm.index)));
+            i += cm.index + cm[0].length;
+          } else {
+            el.appendChild(new DockText(rest));
+            i = html.length;
+          }
+          continue;
+        }
+        if (!selfClosing && !VOID_TAGS.has(tagLower)) {
+          stack.push(el);
+        }
+      }
+    }
+    get innerHTML() {
+      return this._innerHTML;
+    }
+    matches(sel) {
+      return sel.split(',').some((part) => matchesSingle(this, part));
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur && cur.nodeType === 1) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const c of node.childNodes) {
+          if (c.nodeType === 1) {
+            if (c.matches(sel)) out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    attachShadow() {
+      const sr = new DockElement('shadow-root');
+      sr.host = this;
+      this.shadowRoot = sr;
+      return sr;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const arr = this.listeners.get(type);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    }
+    dispatchEvent(evt) {
+      const arr = this.listeners.get(evt?.type) || [];
+      for (const fn of [...arr]) fn(evt);
+      return true;
+    }
+    setPointerCapture() {}
+    releasePointerCapture() {}
+    getBoundingClientRect() {
+      if (typeof this._rect === 'function') return this._rect();
+      if (this._rect) return this._rect;
+      if (this.style?.left && this.style.left !== 'auto') {
+        const l = parseFloat(this.style.left) || 0;
+        const t = parseFloat(this.style.top) || 0;
+        return { left: l, top: t, right: l + 71, bottom: t + 30, width: 71, height: 30 };
+      }
+      return { left: 900, top: 700, right: 971, bottom: 727, width: 71, height: 27 };
+    }
+  }
+
+  const documentElement = new DockElement('html');
+  documentElement.setAttribute('lang', 'en');
+  const head = new DockElement('head');
+  const body = new DockElement('body');
+  documentElement.appendChild(head);
+  documentElement.appendChild(body);
+
+  const document = {
+    nodeType: 9,
+    readyState: 'complete',
+    documentElement,
+    head,
+    body,
+    activeElement: null,
+    createElement: (tag) => new DockElement(tag),
+    createTextNode: (t) => new DockText(t),
+    querySelectorAll: (sel) => documentElement.querySelectorAll(sel),
+    querySelector: (sel) => documentElement.querySelector(sel),
+    addEventListener: (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener: (type, fn) => {
+      const arr = docListeners.get(type);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    createTreeWalker(root) {
+      const flat = [];
+      const visit = (n) => {
+        const children = n === document ? [documentElement] : n.childNodes || [];
+        for (const c of children) {
+          flat.push(c);
+          visit(c);
+        }
+      };
+      visit(root);
+      let i = 0;
+      return { nextNode: () => (i < flat.length ? flat[i++] : null) };
+    },
+  };
+
+  const localStorage = {
+    getItem: (k) => (storageData.has(k) ? storageData.get(k) : null),
+    setItem: (k, v) => storageData.set(k, String(v)),
+    removeItem: (k) => storageData.delete(k),
+  };
+
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  const windowObj = {
+    document,
+    localStorage,
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener: (type, fn) => {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener: (type, fn) => {
+      const arr = winListeners.get(type);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    dispatchEvent: (evt) => {
+      for (const fn of [...(winListeners.get(evt?.type) || [])]) fn(evt);
+    },
+    location: { protocol: 'http:', hostname: '127.0.0.1', pathname: '/c/conv-dock-test' },
+  };
+  windowObj.window = windowObj;
+  windowObj.self = windowObj;
+  windowObj.top = windowObj;
+
+  const activeTimers = new Set();
+  const activeIntervals = new Set();
+  const trackedSetTimeout = (...args) => {
+    const h = setTimeout(...args);
+    h?.unref?.();
+    activeTimers.add(h);
+    return h;
+  };
+  const trackedClearTimeout = (h) => {
+    activeTimers.delete(h);
+    return clearTimeout(h);
+  };
+  const trackedSetInterval = (...args) => {
+    const h = setInterval(...args);
+    h?.unref?.();
+    activeIntervals.add(h);
+    return h;
+  };
+  const trackedClearInterval = (h) => {
+    activeIntervals.delete(h);
+    return clearInterval(h);
+  };
+
+  const sandbox = {
+    window: windowObj,
+    document,
+    location: windowObj.location,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 },
+    NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 },
+    MutationObserver: FakeMutationObserver,
+    getComputedStyle: () => ({ backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(20, 24, 30)', colorScheme: 'light' }),
+    setTimeout: trackedSetTimeout,
+    clearTimeout: trackedClearTimeout,
+    setInterval: trackedSetInterval,
+    clearInterval: trackedClearInterval,
+    console,
+  };
+
+  return {
+    sandbox,
+    window: windowObj,
+    document,
+    body,
+    localStorage,
+    clearTimers: () => {
+      for (const h of activeIntervals) clearInterval(h);
+      activeIntervals.clear();
+      for (const h of activeTimers) clearTimeout(h);
+      activeTimers.clear();
+    },
+  };
+}
+
+test('底栏三微件排序 dockOrder、悬浮拖入多槽位磁吸、停靠脱扣与批注主题联动', () => {
+  const { mainOverlay } = buildArtifacts();
+  const env = createDockTestEnv();
+  const { document, body, window: win } = env;
+
+  const footer = document.createElement('div');
+  footer.className = 'agy-composer-footer';
+  footer._rect = { left: 200, top: 700, right: 820, bottom: 740, width: 620, height: 40 };
+  const leftGroup = document.createElement('div');
+  const rightGroup = document.createElement('div');
+  const sendBtn = document.createElement('button');
+  sendBtn._rect = { left: 760, top: 705, right: 800, bottom: 732, width: 40, height: 27 };
+  rightGroup.appendChild(sendBtn);
+  footer.appendChild(leftGroup);
+  footer.appendChild(rightGroup);
+  body.appendChild(footer);
+
+  // 预设为停靠态，检验默认顺序 ['nav', 'toggle', 'hud']
+  env.localStorage.setItem('agZhToggleDocked', '1');
+
+  try {
+    vm.runInNewContext(mainOverlay, env.sandbox);
+    const toggleBtn = rightGroup.children.find((el) => el.tagName === 'BUTTON' && el.getAttribute('data-ag-zh-ui') === '1' && !el.hasAttribute('data-ag-nav-trigger'));
+    const navEl = rightGroup.querySelector('[data-ag-nav-trigger="1"]');
+    const hudEl = rightGroup.querySelector('[data-ag-hud-host="1"]');
+    assert.ok(toggleBtn && navEl && hudEl, '三枚底栏微件应同时挂载在右侧按钮组');
+
+    // 为各微件赋予真实横向槽位坐标
+    navEl._rect = { left: 500, top: 705, right: 550, bottom: 732, width: 50, height: 27 };
+    toggleBtn._rect = () =>
+      win.__agZhGetState().isCurrentlyDockedInDom
+        ? { left: 556, top: 705, right: 627, bottom: 732, width: 71, height: 27 }
+        : {
+            left: parseFloat(toggleBtn.style.left) || 900,
+            top: parseFloat(toggleBtn.style.top) || 600,
+            right: (parseFloat(toggleBtn.style.left) || 900) + 71,
+            bottom: (parseFloat(toggleBtn.style.top) || 600) + 30,
+            width: 71,
+            height: 30,
+          };
+    hudEl._rect = { left: 633, top: 705, right: 713, bottom: 732, width: 80, height: 27 };
+
+    assert.deepEqual(Array.from(win.__agZhGetState().dockOrder), ['nav', 'toggle', 'hud']);
+    assert.deepEqual(rightGroup.children, [navEl, toggleBtn, hudEl, sendBtn], '默认 DOM 顺序应为 nav → toggle → hud → sendBtn');
+
+    // 1) 通过 __agZhSetDockOrder 重排并持久化
+    win.__agZhSetDockOrder(['hud', 'toggle', 'nav']);
+    assert.deepEqual(Array.from(win.__agZhGetState().dockOrder), ['hud', 'toggle', 'nav']);
+    assert.equal(env.localStorage.getItem('agZhDockOrder'), '["hud","toggle","nav"]');
+    assert.deepEqual(rightGroup.children, [hudEl, toggleBtn, navEl, sendBtn]);
+
+    // 恢复默认顺序以便后续拖拽测试
+    win.__agZhSetDockOrder(['nav', 'toggle', 'hud']);
+    assert.deepEqual(rightGroup.children, [navEl, toggleBtn, hudEl, sendBtn]);
+
+    // 2) 停靠态纵向拉离超过 26px 可脱扣为自由悬浮
+    toggleBtn.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientX: 590, clientY: 718 });
+    win.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 590, clientY: 680 }); // dy = -38 (|dy| > 26)
+    win.dispatchEvent({ type: 'pointerup', pointerId: 1, clientX: 590, clientY: 680 });
+    assert.equal(win.__agZhGetState().toggleDocked, false, '纵向拉离超过 26px 应脱扣');
+    assert.equal(win.__agZhGetState().isCurrentlyDockedInDom, false);
+    assert.equal(toggleBtn.parentElement, body, '脱扣后应回到 body 悬浮');
+
+    // 3) 悬浮态将 toggleBtn 拖到 HUD 右侧槽位（716px 附近）并松手，应停靠到 HUD 右侧
+    toggleBtn.style.left = '900px';
+    toggleBtn.style.top = '500px';
+    toggleBtn.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 2, clientX: 935, clientY: 515 });
+    // 目标让 centerX ≈ 725（在 HUD 右侧 713 + 3 = 716 附近，且在 groupRight + 48 = 761 内）
+    win.dispatchEvent({ type: 'pointermove', pointerId: 2, clientX: 725, clientY: 718 });
+    // 相邻微件应在悬停磁吸时自动让位
+    assert.ok(hudEl.style.transform.includes('translate3d(-'), '悬停右侧槽位时相邻微件应向左让开空位');
+    win.dispatchEvent({ type: 'pointerup', pointerId: 2, clientX: 725, clientY: 718 });
+
+    const dockedState = win.__agZhGetState();
+    assert.equal(dockedState.toggleDocked, true, '拖到 HUD 右侧松手应磁吸停靠');
+    assert.equal(hudEl.style.transform, '', '松手后相邻微件让位 transform 应清零');
+    assert.ok(
+      dockedState.dockOrder.indexOf('toggle') > dockedState.dockOrder.indexOf('hud'),
+      `dockOrder 中 toggle 应位于 hud 之后，实际为: ${JSON.stringify(dockedState.dockOrder)}`
+    );
+    assert.equal(rightGroup.children[rightGroup.children.length - 2], toggleBtn, 'toggleBtn 应排在 sendBtn 之前、HUD 之后');
+
+    // 4) HUD 横向拖拽换位（永不脱扣，且设置防误触标记并关闭弹卡）
+    hudEl._rect = { left: 556, top: 705, right: 636, bottom: 732, width: 80, height: 27 };
+    toggleBtn._rect = () =>
+      win.__agZhGetState().isCurrentlyDockedInDom
+        ? { left: 642, top: 705, right: 713, bottom: 732, width: 71, height: 27 }
+        : {
+            left: parseFloat(toggleBtn.style.left) || 900,
+            top: parseFloat(toggleBtn.style.top) || 600,
+            right: (parseFloat(toggleBtn.style.left) || 900) + 71,
+            bottom: (parseFloat(toggleBtn.style.top) || 600) + 30,
+            width: 71,
+            height: 30,
+          };
+    hudEl.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 3, clientX: 596, clientY: 718 });
+    win.dispatchEvent({ type: 'pointermove', pointerId: 3, clientX: 470, clientY: 718 });
+    assert.ok(hudEl.__agSuppressClickUntil > Date.now(), 'HUD 横向拖拽时应设置防误触冷却');
+    win.dispatchEvent({ type: 'pointerup', pointerId: 3, clientX: 470, clientY: 718 });
+    assert.equal(win.__agZhGetState().dockOrder[0], 'hud', 'HUD 拖到最左侧后应成为第一项');
+
+    // 5) 批注主题联动验证
+    assert.equal(typeof win.__agAnnotatorSetUiTheme, 'function', '应导出 window.__agAnnotatorSetUiTheme');
+    for (const themeId of ['apollo', 'mint', 'sky', 'glass']) {
+      win.__agZhSetUiTheme(themeId);
+      assert.equal(win.__agZhGetState().uiTheme, themeId);
+      assert.doesNotThrow(() => win.__agAnnotatorSetUiTheme(themeId));
+      const annotAttr = document.documentElement.getAttribute('data-ag-annot-theme');
+      if (annotAttr !== null) {
+        assert.equal(annotAttr, themeId, '批注主题属性应与全局主题同步');
+      }
+    }
+  } finally {
+    win.__agZhCleanup?.();
+    env.clearTimers();
+  }
+});
+
+test('回归：慢速横向拖拽超过 350ms 后松手仍刷新 __agSuppressClickUntil 并安全捕获/释放指针', () => {
+  const { mainOverlay } = buildArtifacts();
+  const env = createDockTestEnv();
+  const { document, body, window: win } = env;
+
+  const footer = document.createElement('div');
+  footer.className = 'agy-composer-footer';
+  footer._rect = { left: 200, top: 700, right: 820, bottom: 740, width: 620, height: 40 };
+  const leftGroup = document.createElement('div');
+  const rightGroup = document.createElement('div');
+  const sendBtn = document.createElement('button');
+  sendBtn._rect = { left: 760, top: 705, right: 800, bottom: 732, width: 40, height: 27 };
+  rightGroup.appendChild(sendBtn);
+  footer.appendChild(leftGroup);
+  footer.appendChild(rightGroup);
+  body.appendChild(footer);
+  env.localStorage.setItem('agZhToggleDocked', '1');
+
+  try {
+    vm.runInNewContext(mainOverlay, env.sandbox);
+    const navEl = rightGroup.querySelector('[data-ag-nav-trigger="1"]');
+    const toggleBtn = rightGroup.children.find(
+      (el) => el.tagName === 'BUTTON' && el.getAttribute('data-ag-zh-ui') === '1' && !el.hasAttribute('data-ag-nav-trigger')
+    );
+    const hudEl = rightGroup.querySelector('[data-ag-hud-host="1"]');
+    assert.ok(navEl && toggleBtn && hudEl);
+
+    navEl._rect = { left: 500, top: 705, right: 550, bottom: 732, width: 50, height: 27 };
+    toggleBtn._rect = { left: 556, top: 705, right: 627, bottom: 732, width: 71, height: 27 };
+    hudEl._rect = { left: 633, top: 705, right: 713, bottom: 732, width: 80, height: 27 };
+
+    const capturedIds = new Set();
+    let setCaptureCalls = 0;
+    let releaseCaptureCalls = 0;
+    navEl.setPointerCapture = (pid) => {
+      setCaptureCalls += 1;
+      capturedIds.add(pid);
+    };
+    navEl.hasPointerCapture = (pid) => capturedIds.has(pid);
+    navEl.releasePointerCapture = (pid) => {
+      releaseCaptureCalls += 1;
+      capturedIds.delete(pid);
+    };
+
+    navEl.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 11, clientX: 525, clientY: 718 });
+    win.dispatchEvent({ type: 'pointermove', pointerId: 11, clientX: 600, clientY: 718 });
+    assert.equal(setCaptureCalls, 1, '横向拖拽进入移动态时应安全捕获指针');
+    assert.equal(capturedIds.has(11), true);
+
+    // 人为将 __agSuppressClickUntil 设为过期时间，模拟按住拖拽超过 350ms 后才松手
+    navEl.__agSuppressClickUntil = Date.now() - 100;
+    win.dispatchEvent({ type: 'pointerup', pointerId: 11, clientX: 600, clientY: 718 });
+
+    assert.equal(releaseCaptureCalls, 1, '松手结束拖拽时应释放指针捕获');
+    assert.equal(capturedIds.has(11), false);
+    assert.ok(navEl.__agSuppressClickUntil > Date.now(), '慢速拖拽松手后应刷新防误触时间戳 __agSuppressClickUntil');
+  } finally {
+    win.__agZhCleanup?.();
+    env.clearTimers();
+  }
 });

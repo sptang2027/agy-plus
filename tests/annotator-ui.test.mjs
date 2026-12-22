@@ -243,6 +243,47 @@ function createAnnotatorDomEnv({ convId = 'conv-annot-1' } = {}) {
         this.appendChild(hint);
         this.appendChild(fileInput);
         this.appendChild(attList);
+        const modeBtnMatch = html.match(
+          /<button\b([^>]*data-action="note-quote-mode"[^>]*)><span class="ag-mode-label">([^<]*)<\/span><\/button>/
+        );
+        if (modeBtnMatch) {
+          const modeBtn = new FakeEl('button');
+          const attrsStr = modeBtnMatch[1];
+          const clsM = attrsStr.match(/class="([^"]*)"/);
+          if (clsM) modeBtn.className = clsM[1];
+          const idM = attrsStr.match(/data-note-id="([^"]*)"/);
+          if (idM) modeBtn.setAttribute('data-note-id', idM[1]);
+          const modeM = attrsStr.match(/data-mode="([^"]*)"/);
+          if (modeM) modeBtn.setAttribute('data-mode', modeM[1]);
+          modeBtn.setAttribute('data-action', 'note-quote-mode');
+          modeBtn.setAttribute('data-ag-zh-ui', '1');
+          modeBtn.setAttribute('aria-haspopup', 'listbox');
+          modeBtn.setAttribute('aria-expanded', 'false');
+          const labelSpan = new FakeEl('span');
+          labelSpan.classList.add('ag-mode-label');
+          labelSpan.textContent = modeBtnMatch[2];
+          modeBtn.appendChild(labelSpan);
+          this.appendChild(modeBtn);
+        }
+        const closeBtn = new FakeEl('button');
+        closeBtn.setAttribute('data-action', 'close-editor');
+        this.appendChild(closeBtn);
+      } else if (html.includes('data-note-mode-opt=')) {
+        this.children = [];
+        const optRe = /<button\b([^>]*data-note-mode-opt="([^"]*)"[^>]*)>([\s\S]*?)<\/button>/g;
+        let m;
+        while ((m = optRe.exec(html))) {
+          const optBtn = new FakeEl('button');
+          const attrsStr = m[1];
+          const clsM = attrsStr.match(/class="([^"]*)"/);
+          if (clsM) optBtn.className = clsM[1];
+          optBtn.setAttribute('role', 'option');
+          optBtn.setAttribute('data-note-mode-opt', m[2]);
+          const selM = attrsStr.match(/aria-selected="([^"]*)"/);
+          if (selM) optBtn.setAttribute('aria-selected', selM[1]);
+          optBtn.textContent = m[3].replace(/<[^>]+>/g, '');
+          this.appendChild(optBtn);
+        }
       } else if (html.includes('data-action="remove-missing-att"') || html.includes('data-action="remove-att"')) {
         this.children = [];
         const missRe = /data-action="remove-missing-att"\s+data-att-name="([^"]*)"/g;
@@ -289,12 +330,18 @@ function createAnnotatorDomEnv({ convId = 'conv-annot-1' } = {}) {
             panelCard.classList.add('panel-card');
             const dockBar = new FakeEl('div');
             dockBar.classList.add('dock-bar');
+            const noteModePopover = new FakeEl('div');
+            noteModePopover.classList.add('note-mode-popover');
+            noteModePopover.setAttribute('role', 'listbox');
+            noteModePopover.setAttribute('data-ag-zh-ui', '1');
+            ovRoot.appendChild(noteModePopover);
             sr._nodes['.ov-root'] = ovRoot;
             sr._nodes['.hover-btn'] = hoverBtn;
             sr._nodes['.sel-btn'] = selBtn;
             sr._nodes['.dock-wrap'] = dockWrap;
             sr._nodes['.panel-card'] = panelCard;
             sr._nodes['.dock-bar'] = dockBar;
+            sr._nodes['.note-mode-popover'] = noteModePopover;
           }
           if (val.includes('class="slot-root"')) {
             const slotRoot = new FakeEl('div');
@@ -3362,6 +3409,220 @@ test('守卫：批注上传图片发送失败后改字重试，原生输入框�
     if (prevDT === undefined) delete globalThis.DataTransfer;
     else globalThis.DataTransfer = prevDT;
     ctrl?.cleanup();
+    env.restore();
+  }
+});
+
+test('守卫：getUiTheme 默认 mix 解析为 sky，setUiTheme 实时同步四端节点且 destroy 清理根节点属性', () => {
+  const env = createAnnotatorDomEnv({ convId: 'conv-annot-theme-sync' });
+  let ctrl = null;
+  try {
+    ctrl = createDesktopAnnotatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      getUiTheme: () => 'mix',
+      isEnabled: true,
+      storeFactory: () =>
+        createAnnotationStore({
+          readStorage: (k) => env.storageMap.get(k) ?? null,
+          writeStorage: (k, v) => env.storageMap.set(k, v),
+          removeStorage: (k) => env.storageMap.delete(k),
+        }),
+    });
+    ctrl.start();
+
+    const editorHost = env.body.querySelector('[data-ag-annot-editor="1"]');
+    const overlayHost = env.body.querySelector('[data-ag-annot-overlay="1"]');
+    const ovRoot = overlayHost?.shadowRoot?.querySelector('.ov-root');
+    assert.ok(editorHost);
+    assert.ok(ovRoot);
+
+    const docEl = env.fakeDocument.documentElement;
+    assert.equal(docEl.getAttribute('data-ag-annot-theme'), 'sky');
+    assert.equal(editorHost.getAttribute('data-theme'), 'sky');
+    assert.equal(ovRoot.getAttribute('data-theme'), 'sky');
+
+    // 创建一条批注并按 Esc 收起编辑窗以触发 .slot-root 渲染
+    ctrl.openBlockEditor(env.p1);
+    const note = ctrl.getStore().getAllAnnotations()[0];
+    ctrl.getStore().updateComment(note.id, '主题切换测试批注');
+    env.fakeDocument.dispatchEvent({
+      type: 'keydown',
+      key: 'Escape',
+      target: env.body,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    const slotHost = env.p1.nextSibling;
+    assert.equal(slotHost?.getAttribute?.('data-ag-annot-slot'), '1');
+    const slotRoot = slotHost?.shadowRoot?.querySelector('.slot-root');
+    assert.ok(slotRoot);
+    assert.equal(slotRoot.getAttribute('data-theme'), 'sky');
+
+    for (const theme of ['apollo', 'mint', 'sky', 'glass']) {
+      ctrl.setUiTheme(theme);
+      assert.equal(docEl.getAttribute('data-ag-annot-theme'), theme);
+      assert.equal(editorHost.getAttribute('data-theme'), theme);
+      assert.equal(ovRoot.getAttribute('data-theme'), theme);
+      assert.equal(slotRoot.getAttribute('data-theme'), theme);
+    }
+
+    ctrl.destroy();
+    assert.equal(docEl.getAttribute('data-ag-annot-theme'), null);
+    ctrl = null;
+  } finally {
+    ctrl?.cleanup();
+    env.restore();
+  }
+});
+
+test('批注编辑卡发送方式按钮为自定义 button，点击弹出主题化浮层并支持切换 quoteMode', () => {
+  const env = createAnnotatorDomEnv({ convId: 'conv-annot-custom-mode-menu' });
+  let ctrl = null;
+  try {
+    ctrl = createDesktopAnnotatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      getUiTheme: () => 'apollo',
+      isEnabled: true,
+      storeFactory: () =>
+        createAnnotationStore({
+          readStorage: (k) => env.storageMap.get(k) ?? null,
+          writeStorage: (k, v) => env.storageMap.set(k, v),
+          removeStorage: (k) => env.storageMap.delete(k),
+        }),
+    });
+    ctrl.start();
+
+    ctrl.openBlockEditor(env.p1);
+    const editorPop = env.body.querySelector('[data-ag-annot-editor="1"]');
+    const ovHost = env.body.querySelector('[data-ag-annot-overlay="1"]');
+    const modeBtn = editorPop.querySelector('[data-action="note-quote-mode"]');
+    assert.ok(modeBtn, '编辑卡内应存在 [data-action="note-quote-mode"] 按钮');
+    assert.equal(modeBtn.tagName, 'BUTTON', '发送方式触发器必须为 <button>，不得为原生 <select>');
+    assert.equal(modeBtn.textContent.trim(), '精简定位');
+
+    modeBtn.click();
+    const popover = ovHost.shadowRoot.querySelector('.note-mode-popover');
+    assert.ok(popover, 'overlayShadow 内应存在 .note-mode-popover');
+    assert.equal(popover.classList.contains('is-open'), true, '点击按钮后 .note-mode-popover 应展开 is-open');
+    assert.equal(modeBtn.getAttribute('aria-expanded'), 'true');
+    const opts = popover.querySelectorAll('[data-note-mode-opt]');
+    assert.equal(opts.length, 3, '浮层菜单应包含 3 个发送方式选项');
+
+    const fullOpt = popover.querySelector('[data-note-mode-opt="full"]');
+    assert.ok(fullOpt, '浮层菜单应包含 [data-note-mode-opt="full"] 选项');
+    fullOpt.click();
+
+    const note = ctrl.getStore().getAllAnnotations()[0];
+    assert.equal(note.quoteMode, 'full', '点击完整原文选项后应将批注 quoteMode 设为 full');
+    assert.equal(modeBtn.getAttribute('data-mode'), 'full');
+    assert.equal(modeBtn.textContent.trim(), '完整原文', '切换后按钮文字应更新为 完整原文');
+    assert.equal(popover.classList.contains('is-open'), false, '选中选项后应自动收起浮层菜单');
+    assert.equal(modeBtn.getAttribute('aria-expanded'), 'false');
+
+    // 再次点击打开后，按 Escape 收起菜单（不关闭编辑卡）
+    modeBtn.click();
+    assert.equal(popover.classList.contains('is-open'), true);
+    env.fakeDocument.dispatchEvent({
+      type: 'keydown',
+      key: 'Escape',
+      target: env.body,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    assert.equal(popover.classList.contains('is-open'), false, '按 Escape 应收起浮层菜单');
+    assert.equal(editorPop.classList.contains('is-open'), true, '按 Escape 仅收起下拉浮层，不应误关编辑卡');
+  } finally {
+    ctrl?.cleanup();
+    env.restore();
+  }
+});
+
+test('回归：点击 close-editor 关闭右侧批注框时 .dock-wrap 立刻按恢复后的 composer 同步坐标，且 ResizeObserver 回调会更新位置', () => {
+  const env = createAnnotatorDomEnv({ convId: 'conv-annot-dock-sync' });
+  const prevResizeObserver = globalThis.ResizeObserver;
+  const observerRecords = [];
+  class FakeResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = new Set();
+      this.disconnected = false;
+      observerRecords.push(this);
+    }
+    observe(target) {
+      this.targets.add(target);
+    }
+    disconnect() {
+      this.disconnected = true;
+      this.targets.clear();
+    }
+  }
+  globalThis.ResizeObserver = FakeResizeObserver;
+
+  let ctrl = null;
+  try {
+    const composerEl = env.textarea.parentElement;
+    let customComposerRect = null;
+    env.convView.getBoundingClientRect = () => ({ left: 0, right: 1200, top: 0, bottom: 800, width: 1200, height: 800 });
+    composerEl.getBoundingClientRect = () => {
+      if (customComposerRect) return customComposerRect;
+      const shifted = env.convView.getAttribute('data-ag-annot-pane-shifted') === '1';
+      return shifted
+        ? { left: 80, right: 640, top: 680, bottom: 760, width: 560, height: 80 }
+        : { left: 260, right: 940, top: 680, bottom: 760, width: 680, height: 80 };
+    };
+
+    ctrl = createDesktopAnnotatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      storeFactory: () =>
+        createAnnotationStore({
+          readStorage: (k) => env.storageMap.get(k) ?? null,
+          writeStorage: (k, v) => env.storageMap.set(k, v),
+          removeStorage: (k) => env.storageMap.delete(k),
+        }),
+    });
+    ctrl.start();
+
+    // 打开批注框并输入一条有效批注，使 .dock-wrap 打开并位于缩窄态位置
+    ctrl.openBlockEditor(env.p1);
+    const editorPop = env.body.querySelector('[data-ag-annot-editor="1"]');
+    const ta = editorPop.querySelector('.ag-annot-pop-ta');
+    assert.ok(ta, 'editorPop 内应存在 .ag-annot-pop-ta');
+    ta.value = '定位延迟回归验证';
+    ta.dispatchEvent({ type: 'input', target: ta, stopPropagation() {} });
+
+    const ovHost = env.body.querySelector('[data-ag-annot-overlay="1"]');
+    const dockWrap = ovHost.shadowRoot.querySelector('.dock-wrap');
+    assert.equal(dockWrap.classList.contains('is-open'), true);
+    assert.equal(env.convView.getAttribute('data-ag-annot-pane-shifted'), '1');
+    assert.equal(dockWrap.style.left, '80px');
+    assert.equal(dockWrap.style.width, '560px');
+
+    // 点击 close-editor 关闭批注框，.dock-wrap 必须同步立刻按恢复后的 composer 更新 left 与 width
+    const closeBtn = editorPop.querySelector('[data-action="close-editor"]');
+    assert.ok(closeBtn, 'editorPop 内应存在 [data-action="close-editor"]');
+    closeBtn.click();
+
+    assert.equal(env.convView.getAttribute('data-ag-annot-pane-shifted'), null);
+    assert.equal(dockWrap.style.left, '260px', '关闭批注框后 .dock-wrap 应立刻同步恢复后的 left');
+    assert.equal(dockWrap.style.width, '680px', '关闭批注框后 .dock-wrap 应立刻同步恢复后的 width');
+
+    // 验证 ResizeObserver 已监听 composer 并会在回调触发时即时更新 .dock-wrap 位置
+    const activeObserver = [...observerRecords].reverse().find((o) => !o.disconnected);
+    assert.ok(activeObserver, '应挂载有效的 ResizeObserver');
+    assert.equal(activeObserver.targets.has(composerEl), true, 'ResizeObserver 应监听 composer 容器');
+
+    customComposerRect = { left: 320, right: 920, top: 680, bottom: 760, width: 600, height: 80 };
+    activeObserver.cb([]);
+    assert.equal(dockWrap.style.left, '320px', 'ResizeObserver 回调应同步更新 .dock-wrap left');
+    assert.equal(dockWrap.style.width, '600px', 'ResizeObserver 回调应同步更新 .dock-wrap width');
+  } finally {
+    ctrl?.cleanup();
+    if (prevResizeObserver === undefined) delete globalThis.ResizeObserver;
+    else globalThis.ResizeObserver = prevResizeObserver;
     env.restore();
   }
 });

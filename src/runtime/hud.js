@@ -5,7 +5,7 @@
  * 由 tools/build.mjs 内联至浏览器主 Overlay 中运行
  */
 
-export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled, onAnchorChange, onThemeChange, onMaintenanceTick }) {
+export function createDesktopHudController({ detectDarkTheme, getLang, getUiTheme, isEnabled, onAnchorChange, onThemeChange, onMaintenanceTick }) {
   const HOST_ATTR = 'data-ag-hud-host';
   const OVERLAY_ATTR = 'data-ag-hud-overlay';
   const NON_MAIN_COMPOSER_SELECTOR =
@@ -18,6 +18,11 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
 
   let enabled = isEnabled !== false;
   let lang = typeof getLang === 'function' ? getLang() : 'zh';
+  const normalizeHudTheme = (raw) => {
+    if (raw === 'apollo' || raw === 'mint' || raw === 'sky' || raw === 'glass') return raw;
+    return 'sky';
+  };
+  let uiTheme = normalizeHudTheme(typeof getUiTheme === 'function' ? getUiTheme() : 'mix');
   let snapshot = null;
   let lastObservedConvId = null;
   let hostEl = null;
@@ -323,7 +328,157 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
         align-items: center;
       }
       * { box-sizing: border-box; }
-      .root {
+      /* 默认（sky / 加州晴空机柜） */
+      .root,
+      .root[data-theme="sky"] {
+        --fg: #1C3A4E;
+        --muted: rgba(28, 58, 78, 0.66);
+        --chip-bg: rgba(43, 120, 169, 0.10);
+        --input-bg: #FBF7EC;
+        --track: rgba(43, 120, 169, 0.18);
+        --divider: rgba(184, 115, 59, 0.24);
+        --glass-bg: linear-gradient(160deg, #FBF7EC 0%, #FAF5E8 100%);
+        --glass-border: #B8733B;
+        --glass-hover-border: #DD4F22;
+        --glass-shadow: 0 2px 0 rgba(184, 115, 59, 0.34), 0 6px 16px -4px rgba(28, 58, 78, 0.14);
+        --glass-hover-shadow: 0 3px 0 rgba(221, 79, 34, 0.30), 0 10px 22px -4px rgba(28, 58, 78, 0.18);
+        --pop-bg: linear-gradient(165deg, #FBF7EC 0%, #FAF5E8 100%);
+        --pop-border: #B8733B;
+        --pop-shadow: 0 12px 0 -5px rgba(127, 181, 216, 0.44), 0 22px 46px -8px rgba(28, 58, 78, 0.22);
+        --pill-bw: 1.5px;
+        --pop-bw: 2px;
+        --tone-ok: #2B78A9;
+        --tone-good: #16A34A;
+        --tone-warn: #D97706;
+        --tone-crit: #DD4F22;
+        --tone-idle: #5C7A8A;
+        color: var(--fg);
+        font-size: 12px;
+        line-height: 1.35;
+      }
+      .root.is-dark,
+      .root.is-dark[data-theme="sky"] {
+        --fg: #FAF5E8;
+        --muted: rgba(250, 245, 232, 0.66);
+        --chip-bg: rgba(127, 181, 216, 0.16);
+        --input-bg: #0E1C24;
+        --track: rgba(250, 245, 232, 0.18);
+        --divider: rgba(201, 132, 73, 0.28);
+        --glass-bg: linear-gradient(160deg, #18303D 0%, #13242E 100%);
+        --glass-border: #C98449;
+        --glass-hover-border: #F06449;
+        --glass-shadow: 0 2px 0 rgba(10, 22, 30, 0.56), 0 8px 20px -6px rgba(0, 0, 0, 0.46);
+        --glass-hover-shadow: 0 3px 0 rgba(240, 100, 73, 0.34), 0 12px 26px -6px rgba(0, 0, 0, 0.54);
+        --pop-bg: linear-gradient(165deg, #18303D 0%, #13242E 100%);
+        --pop-border: #C98449;
+        --pop-shadow: 0 12px 0 -5px rgba(20, 44, 58, 0.58), 0 24px 48px -10px rgba(0, 0, 0, 0.62);
+        --pill-bw: 1.5px;
+        --pop-bw: 2px;
+        --tone-ok: #7FB5D8;
+        --tone-good: #4ADE80;
+        --tone-warn: #FBBF24;
+        --tone-crit: #F06449;
+        --tone-idle: #7DA2B5;
+      }
+
+      /* apollo（原版浓郁阿波罗控制台） */
+      .root[data-theme="apollo"] {
+        --fg: #232D30;
+        --muted: rgba(35, 45, 48, 0.66);
+        --chip-bg: rgba(45, 110, 150, 0.12);
+        --input-bg: #F6F2E4;
+        --track: rgba(60, 58, 52, 0.22);
+        --divider: rgba(60, 58, 52, 0.24);
+        --glass-bg: linear-gradient(160deg, #EBE6D8 0%, #D7D2C4 100%);
+        --glass-border: #3C3A34;
+        --glass-hover-border: #D46B43;
+        --glass-shadow: 0 2px 0 #3C3A34, 0 6px 16px -4px rgba(35, 45, 48, 0.20);
+        --glass-hover-shadow: 0 3px 0 #D46B43, 0 10px 22px -4px rgba(35, 45, 48, 0.24);
+        --pop-bg: linear-gradient(165deg, #EBE6D8 0%, #D7D2C4 100%);
+        --pop-border: #3C3A34;
+        --pop-shadow: 0 12px 0 -5px rgba(60, 58, 52, 0.34), 0 22px 46px -8px rgba(35, 45, 48, 0.26);
+        --pill-bw: 1.5px;
+        --pop-bw: 2px;
+        --tone-ok: #2D6E96;
+        --tone-good: #2A8C64;
+        --tone-warn: #D79C3B;
+        --tone-crit: #D46B43;
+        --tone-idle: #6B685E;
+      }
+      .root.is-dark[data-theme="apollo"] {
+        --fg: #F6F2E4;
+        --muted: rgba(108, 232, 164, 0.72);
+        --chip-bg: rgba(108, 232, 164, 0.14);
+        --input-bg: #161D1F;
+        --track: rgba(246, 242, 228, 0.18);
+        --divider: rgba(108, 232, 164, 0.22);
+        --glass-bg: linear-gradient(160deg, #232D30 0%, #192124 100%);
+        --glass-border: rgba(108, 232, 164, 0.44);
+        --glass-hover-border: #6CE8A4;
+        --glass-shadow: 0 2px 0 rgba(12, 18, 20, 0.68), 0 8px 20px -6px rgba(0, 0, 0, 0.50);
+        --glass-hover-shadow: 0 3px 0 rgba(108, 232, 164, 0.34), 0 12px 26px -6px rgba(0, 0, 0, 0.56);
+        --pop-bg: linear-gradient(165deg, #232D30 0%, #192124 100%);
+        --pop-border: rgba(108, 232, 164, 0.44);
+        --pop-shadow: 0 12px 0 -5px rgba(12, 18, 20, 0.58), 0 24px 48px -10px rgba(0, 0, 0, 0.64);
+        --pill-bw: 1.5px;
+        --pop-bw: 2px;
+        --tone-ok: #6CE8A4;
+        --tone-good: #6CE8A4;
+        --tone-warn: #E2A946;
+        --tone-crit: #D46B43;
+        --tone-idle: #7E9296;
+      }
+
+      /* mint（薄荷鼠尾草画报） */
+      .root[data-theme="mint"] {
+        --fg: #1D3B35;
+        --muted: rgba(29, 59, 53, 0.66);
+        --chip-bg: rgba(79, 140, 124, 0.12);
+        --input-bg: #FAF6E6;
+        --track: rgba(35, 74, 66, 0.18);
+        --divider: rgba(35, 74, 66, 0.22);
+        --glass-bg: linear-gradient(160deg, #FAF6E6 0%, #F6F2DF 100%);
+        --glass-border: #234A42;
+        --glass-hover-border: #D8573A;
+        --glass-shadow: 0 2px 0 rgba(35, 74, 66, 0.34), 0 6px 16px -4px rgba(29, 59, 53, 0.14);
+        --glass-hover-shadow: 0 3px 0 rgba(216, 87, 58, 0.30), 0 10px 22px -4px rgba(29, 59, 53, 0.18);
+        --pop-bg: linear-gradient(165deg, #FAF6E6 0%, #F6F2DF 100%);
+        --pop-border: #234A42;
+        --pop-shadow: 0 12px 0 -5px rgba(126, 197, 169, 0.45), 0 22px 46px -8px rgba(29, 59, 53, 0.22);
+        --pill-bw: 1.5px;
+        --pop-bw: 2px;
+        --tone-ok: #4F8C7C;
+        --tone-good: #2E8B63;
+        --tone-warn: #D98A2B;
+        --tone-crit: #D8573A;
+        --tone-idle: #5F7E77;
+      }
+      .root.is-dark[data-theme="mint"] {
+        --fg: #F6F2DF;
+        --muted: rgba(246, 242, 223, 0.66);
+        --chip-bg: rgba(126, 197, 169, 0.16);
+        --input-bg: #0E1F1B;
+        --track: rgba(246, 242, 223, 0.18);
+        --divider: rgba(126, 197, 169, 0.26);
+        --glass-bg: linear-gradient(160deg, #19322C 0%, #132622 100%);
+        --glass-border: #7EC5A9;
+        --glass-hover-border: #F27B5E;
+        --glass-shadow: 0 2px 0 rgba(8, 20, 17, 0.62), 0 8px 20px -6px rgba(0, 0, 0, 0.48);
+        --glass-hover-shadow: 0 3px 0 rgba(242, 123, 94, 0.34), 0 12px 26px -6px rgba(0, 0, 0, 0.56);
+        --pop-bg: linear-gradient(165deg, #19322C 0%, #132622 100%);
+        --pop-border: #7EC5A9;
+        --pop-shadow: 0 12px 0 -5px rgba(10, 26, 22, 0.60), 0 24px 48px -10px rgba(0, 0, 0, 0.62);
+        --pill-bw: 1.5px;
+        --pop-bw: 2px;
+        --tone-ok: #7EC5A9;
+        --tone-good: #6CE0AE;
+        --tone-warn: #FBBF24;
+        --tone-crit: #F27B5E;
+        --tone-idle: #7A9E94;
+      }
+
+      /* glass（经典液态玻璃） */
+      .root[data-theme="glass"] {
         --fg: #181c22;
         --muted: rgba(54, 62, 74, 0.62);
         --chip-bg: rgba(15, 23, 42, 0.05);
@@ -351,16 +506,15 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
           0 4px 12px rgba(30, 41, 59, 0.06),
           inset 0 1px 1.5px rgba(255, 255, 255, 0.96),
           inset 0 -1px 2px rgba(132, 140, 154, 0.18);
+        --pill-bw: 1px;
+        --pop-bw: 1px;
         --tone-ok: #0A7AFF;
         --tone-good: #16A34A;
         --tone-warn: #D97706;
         --tone-crit: #DC2626;
         --tone-idle: #8A94A6;
-        color: var(--fg);
-        font-size: 12px;
-        line-height: 1.35;
       }
-      .root.is-dark {
+      .root.is-dark[data-theme="glass"] {
         --fg: rgba(255, 255, 255, 0.93);
         --muted: rgba(220, 228, 240, 0.58);
         --chip-bg: rgba(255, 255, 255, 0.065);
@@ -386,6 +540,8 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
           0 22px 48px -10px rgba(0, 0, 0, 0.62),
           inset 0 1px 1.2px rgba(255, 255, 255, 0.24),
           inset 0 -1px 2px rgba(0, 0, 0, 0.28);
+        --pill-bw: 1px;
+        --pop-bw: 1px;
         --tone-ok: #64D2FF;
         --tone-good: #4ADE80;
         --tone-warn: #FBBF24;
@@ -402,7 +558,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
         padding: 0 9.5px;
         border-radius: 9999px;
         background: var(--glass-bg);
-        border: 1px solid var(--glass-border);
+        border: var(--pill-bw, 1.5px) solid var(--glass-border);
         box-shadow: var(--glass-shadow);
         backdrop-filter: url(#ag-hud-liquid-refract) blur(2.6px) saturate(175%) contrast(1.03);
         -webkit-backdrop-filter: blur(8px) saturate(180%);
@@ -412,7 +568,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
         cursor: pointer;
         user-select: none;
         outline: none;
-        margin-right: 4px;
+        margin-right: 0;
         transition:
           box-shadow 0.18s ease,
           border-color 0.18s ease,
@@ -471,7 +627,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
         position: fixed;
         border-radius: 16px;
         background: var(--pop-bg);
-        border: 1px solid var(--pop-border);
+        border: var(--pop-bw, 2px) solid var(--pop-border);
         box-shadow: var(--pop-shadow);
         backdrop-filter: blur(22px) saturate(185%);
         -webkit-backdrop-filter: blur(22px) saturate(185%);
@@ -1121,8 +1277,16 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
     }
   }
 
+  function applyUiThemeAttr() {
+    const r1 = pillShadow?.querySelector('.root');
+    const r2 = overlayShadow?.querySelector('.root');
+    if (r1) r1.setAttribute('data-theme', uiTheme);
+    if (r2) r2.setAttribute('data-theme', uiTheme);
+  }
+
   function syncThemeClass() {
     const isDark = typeof detectDarkTheme === 'function' ? Boolean(detectDarkTheme()) : false;
+    applyUiThemeAttr();
     if (isDark === lastDark) return;
     lastDark = isDark;
     const r1 = pillShadow?.querySelector('.root');
@@ -1724,6 +1888,16 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
     if (pillBtn) pillBtn.classList.toggle('is-snap-target', snapPreview);
   }
 
+  function closePopover() {
+    if (!pinned && !editingBudget) return;
+    pinned = false;
+    editingBudget = false;
+    const pillBtn = pillShadow?.querySelector('.pill');
+    pillBtn?.setAttribute('aria-expanded', 'false');
+    lastRenderKey = '';
+    renderPill();
+  }
+
   function renderPill() {
     if (!pillShadow) return;
     const pillBtn = pillShadow.querySelector('.pill');
@@ -1883,6 +2057,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
     hostEl.style.display = enabled ? 'inline-flex' : 'none';
     hostEl.style.alignItems = 'center';
     hostEl.style.flexShrink = '0';
+    hostEl.style.marginRight = '6px';
 
     pillShadow = hostEl.attachShadow({ mode: 'open' });
     pillShadow.innerHTML = `
@@ -1895,6 +2070,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
 
     const pillBtn = pillShadow.querySelector('.pill');
     pillBtn.addEventListener('click', (e) => {
+      if (hostEl && hostEl.__agSuppressClickUntil && Date.now() < hostEl.__agSuppressClickUntil) return;
       e.stopPropagation();
       pinned = !pinned;
       if (!pinned) editingBudget = false;
@@ -2052,6 +2228,11 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
     renderPill();
   }
 
+  function setUiTheme(nextTheme) {
+    uiTheme = normalizeHudTheme(nextTheme);
+    applyUiThemeAttr();
+  }
+
   function cleanup() {
     mounted = false;
     pinned = false;
@@ -2082,9 +2263,11 @@ export function createDesktopHudController({ detectDarkTheme, getLang, isEnabled
     update,
     setEnabled,
     setLang,
+    setUiTheme,
     readPageContext,
     getHostElement,
     setSnapPreview,
+    closePopover,
     cleanup,
   };
 }

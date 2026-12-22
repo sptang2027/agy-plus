@@ -9,10 +9,12 @@
 export function createDesktopNavigatorController({
   detectDarkTheme,
   getLang,
+  getUiTheme,
   isEnabled,
   isAnnotatorPanelOpen,
   addToAnnotator,
   getConversationId,
+  onTriggerChange,
 } = {}) {
   const RAIL_ATTR = 'data-ag-nav-rail';
   const MODAL_ATTR = 'data-ag-nav-modal';
@@ -21,6 +23,7 @@ export function createDesktopNavigatorController({
   const HL_LAYER_ATTR = 'data-ag-nav-hl-layer';
   const TRIGGER_ATTR = 'data-ag-nav-trigger';
   const DARK_ROOT_ATTR = 'data-ag-nav-dark';
+  const THEME_ROOT_ATTR = 'data-ag-nav-theme';
   const KEYWORD_HL_NAME = 'ag-nav-keyword';
   const NON_MAIN_COMPOSER_SELECTOR =
     '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
@@ -44,6 +47,11 @@ export function createDesktopNavigatorController({
 
   let enabled = isEnabled !== false;
   let lang = typeof getLang === 'function' ? (getLang() === 'en' ? 'en' : 'zh') : 'zh';
+  const normalizeNavTheme = (raw) =>
+    raw === 'mix' || raw === 'apollo' || raw === 'mint' || raw === 'sky' || raw === 'glass' ? raw : 'mix';
+  let uiTheme = normalizeNavTheme(typeof getUiTheme === 'function' ? getUiTheme() : 'mix');
+  const getRailTheme = () => (uiTheme === 'mix' ? 'apollo' : uiTheme);
+  const getModalTheme = () => (uiTheme === 'mix' ? 'sky' : uiTheme);
   let mounted = false;
   let isDark = false;
   let modalOpen = false;
@@ -86,11 +94,16 @@ export function createDesktopNavigatorController({
   let railHost = null;
   let railShadow = null;
   let railRoot = null;
+  let railBgSvg = null;
+  let railBgPath = null;
   let railSearchBtn = null;
   let railTicksEl = null;
+  let railDividerEl = null;
+  let railBottomBtn = null;
   let previewEl = null;
   let toastEl = null;
   let triggerBtn = null;
+  let triggerLabelEl = null;
   let triggerFooter = null;
   let hlLayerEl = null;
 
@@ -129,10 +142,27 @@ export function createDesktopNavigatorController({
   let longPressTimer = null;
   let longPressFired = false;
   let railTickElements = [];
+  let lastRailRenderKey = '';
+  let railBaseMetrics = null;
   let railHideTimer = null;
   let isRailRevealed = false;
   let isPointerInEdge = false;
   let isPointerOverRail = false;
+  let lastRailPointerY = null;
+  let activeDockPeakIdx = -1;
+  let railTicksScrollHandler = null;
+  let railRootMouseMoveHandler = null;
+  let resultsScrollHandler = null;
+  let lastModalScrollAt = 0;
+  let lastModalPointerX = null;
+  let lastModalPointerY = null;
+  let lastModalRenderKey = '';
+  let lastModalFilterKey = '';
+  let bgBulgeCur = 0;
+  let bgBulgeTarget = 0;
+  let bgCyCur = null;
+  let bgCyTarget = null;
+  let bgRafId = null;
 
   const starStore =
     typeof createNavigatorStarStore === 'function'
@@ -216,6 +246,7 @@ export function createDesktopNavigatorController({
     if (lang === 'en') {
       return {
         searchTip: `Search Chat & Project History (${scLabel})`,
+        triggerLabel: 'Find',
         searchPlaceholder: 'Search messages, URLs, files… (multi-word AND)',
         tabCurrent: 'Current Chat',
         tabHistory: 'Project History',
@@ -230,6 +261,10 @@ export function createDesktopNavigatorController({
         actionLocating: 'Locating…',
         actionCopy: 'Copy',
         actionAnnotate: 'Annotate',
+        actionStar: '☆ Star',
+        actionStarred: '★ Starred',
+        starTip: 'Star item',
+        unstarTip: 'Remove star',
         actionAddNote: 'Add Note',
         actionCancel: 'Cancel',
         actionCollapse: 'Collapse',
@@ -248,9 +283,11 @@ export function createDesktopNavigatorController({
         toastShortcutReset: (lbl) => `Reset shortcut to ${lbl}`,
         toastShortcutNeedMod: 'Combine with ⌘ / ⌃ / ⌥',
         emptyCurrent: 'No matching messages in this chat.',
+        emptyStarred: 'No starred items yet · Click "☆" on any item or right-click a timeline tick',
         emptyHistory: 'No matching project history yet.',
         historyWaiting: 'Waiting for project history sync…',
         starredBadge: 'Starred',
+        previewStarHint: 'Right-click to star',
         compactBadge: 'Incl. pre-compact',
         earlyBadge: 'Early',
         preCompactBadge: 'Pre-compact',
@@ -263,10 +300,12 @@ export function createDesktopNavigatorController({
         shortcutRecording: 'Press new shortcut… (Esc cancel · Backspace reset)',
         closeAria: 'Close search',
         untitledConv: 'Untitled chat',
+        scrollBottomTip: 'Jump to bottom (latest)',
       };
     }
     return {
       searchTip: `搜索对话与同项目历史 (${scLabel})`,
+      triggerLabel: '检索',
       searchPlaceholder: '搜索对话、链接 URL、附件名…（空格多词匹配）',
       tabCurrent: '当前对话',
       tabHistory: '同项目历史',
@@ -281,6 +320,10 @@ export function createDesktopNavigatorController({
       actionLocating: '定位中…',
       actionCopy: '复制',
       actionAnnotate: '加批注',
+      actionStar: '☆ 标星',
+      actionStarred: '★ 已标星',
+      starTip: '标星收藏',
+      unstarTip: '取消标星',
       actionAddNote: '加入便签',
       actionCancel: '取消',
       actionCollapse: '收起',
@@ -299,9 +342,11 @@ export function createDesktopNavigatorController({
       toastShortcutReset: (lbl) => `已恢复默认快捷键 ${lbl}`,
       toastShortcutNeedMod: '请搭配 ⌘ / ⌃ / ⌥ 组合键',
       emptyCurrent: '当前对话没有匹配的条目',
+      emptyStarred: '还没有标星条目 · 点击条目右上角「☆」或在右侧时间轴右键/长按即可收藏',
       emptyHistory: '暂无匹配的同项目历史记录',
       historyWaiting: '同项目历史索引同步中…',
       starredBadge: '已标星',
+      previewStarHint: '右键标星',
       compactBadge: '含压缩前历史',
       earlyBadge: '早期',
       preCompactBadge: '压缩前',
@@ -314,6 +359,7 @@ export function createDesktopNavigatorController({
       shortcutRecording: '请按下新快捷键…（Esc 取消 · 退格恢复默认）',
       closeAria: '关闭搜索',
       untitledConv: '未命名对话',
+      scrollBottomTip: '回到底部（最新消息）',
     };
   }
 
@@ -337,7 +383,14 @@ export function createDesktopNavigatorController({
 
   function readElementText(el) {
     if (!el) return '';
-    return String(el.innerText ?? el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const hiddenRaw = el.querySelector?.('[data-ag-annot-raw-hidden="1"]');
+    if (hiddenRaw) {
+      const rawText = String(hiddenRaw.textContent || '').replace(/\s+/g, ' ').trim();
+      if (rawText) return rawText;
+    }
+    const inner = String(el.innerText ?? '').replace(/\s+/g, ' ').trim();
+    if (inner) return inner;
+    return String(el.textContent ?? '').replace(/\s+/g, ' ').trim();
   }
 
   function isDecorativeIconImg(img) {
@@ -920,6 +973,7 @@ export function createDesktopNavigatorController({
         let node;
         while ((node = walker.nextNode())) {
           if (node.parentElement?.closest?.('[data-ag-zh-ui="1"]')) continue;
+          if (node.parentElement?.closest?.('[data-ag-annot-raw-hidden="1"]')) continue;
           const text = String(node.nodeValue ?? '');
           if (!text) continue;
           const start = fullText.length;
@@ -1007,7 +1061,9 @@ export function createDesktopNavigatorController({
       targets.push(node);
     };
     const shouldSkip = (node, rootObj) => {
-      if (!node || node.closest?.('[data-ag-zh-ui="1"]')) return true;
+      if (!node || node.closest?.('[data-ag-zh-ui="1"]') || node.closest?.('[data-ag-annot-raw-hidden="1"]')) {
+        return true;
+      }
       if (rootObj.isParentScope && (el.contains?.(node) || isInsideOtherMessage(node, el, rootObj.root))) {
         return true;
       }
@@ -1068,7 +1124,7 @@ export function createDesktopNavigatorController({
         const anchors = el.querySelectorAll('a[href]') || [];
         for (const a of anchors) {
           if (targets.length >= MAX_TARGETS) break;
-          if (a.closest?.('[data-ag-zh-ui="1"]')) continue;
+          if (a.closest?.('[data-ag-zh-ui="1"]') || a.closest?.('[data-ag-annot-raw-hidden="1"]')) continue;
           addTarget(a);
         }
       } catch {}
@@ -1303,6 +1359,61 @@ export function createDesktopNavigatorController({
     }
     flashElement(el);
     return true;
+  }
+
+  function scrollToConversationBottom() {
+    cancelPendingScrollSteps();
+    let lastDomEl = null;
+    for (let i = currentMessages.length - 1; i >= 0; i -= 1) {
+      const el = currentMessages[i]?.el;
+      if (el && el.isConnected !== false) {
+        lastDomEl = el;
+        break;
+      }
+    }
+    if (!lastDomEl) {
+      for (let i = userNodes.length - 1; i >= 0; i -= 1) {
+        const el = userNodes[i]?.el;
+        if (el && el.isConnected !== false) {
+          lastDomEl = el;
+          break;
+        }
+      }
+    }
+    const anchor = lastDomEl || document.querySelector?.('[data-testid="conversation-view"]') || null;
+    const scroller = findChatScrollContainer(anchor);
+    if (scroller) {
+      const targetTop = Number(scroller.scrollHeight) || 0;
+      if (typeof scroller.scrollTo === 'function') {
+        try {
+          scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
+        } catch {
+          scroller.scrollTop = targetTop;
+        }
+      } else {
+        scroller.scrollTop = targetTop;
+      }
+    } else if (lastDomEl) {
+      try {
+        lastDomEl.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
+      } catch {
+        lastDomEl.scrollIntoView?.(false);
+      }
+    } else {
+      const docTop = Number(document.documentElement?.scrollHeight) || 0;
+      try {
+        window.scrollTo?.({ top: docTop, behavior: 'smooth' });
+      } catch {
+        window.scrollTo?.(0, docTop);
+      }
+    }
+    clearKeywordHighlights();
+    hidePreview();
+    if (railTicksEl) {
+      railTicksEl.scrollTop = Number(railTicksEl.scrollHeight) || 0;
+    }
+    activeUserIndex = Math.max(0, userNodes.length - 1);
+    updateActiveTickVisual();
   }
 
   function normalizeComparableLocal(text) {
@@ -1724,26 +1835,167 @@ export function createDesktopNavigatorController({
         right: 10px;
         top: 50%;
         transform: translateY(-50%) translateX(4px);
-        width: 24px;
+        width: 34px;
         max-height: 62vh;
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 6px;
-        padding: 6px 0;
-        border-radius: 0;
+        padding: 8px 5px;
         border: none;
         background: transparent;
         backdrop-filter: none;
         -webkit-backdrop-filter: none;
         box-shadow: none;
         box-sizing: border-box;
+        overflow: visible;
         z-index: 2147483635;
         user-select: none;
         opacity: 0;
         pointer-events: none;
         transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.32, 0.72, 0, 1);
+        --rail-bg: rgba(215, 210, 196, 0.94);
+        --rail-border: #3C3A34;
+        --rail-border-w: 1.5;
+        --rail-shadow: drop-shadow(0 8px 16px rgba(35, 45, 48, 0.22));
       }
+      .nav-rail.is-dark {
+        --rail-bg: rgba(35, 45, 48, 0.96);
+        --rail-border: rgba(108, 232, 164, 0.48);
+        --rail-border-w: 1.5;
+        --rail-shadow: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.46));
+      }
+      .nav-rail[data-theme="apollo"] {
+        width: 34px;
+        padding: 8px 5px;
+        --rail-bg: rgba(215, 210, 196, 0.94);
+        --rail-border: #3C3A34;
+        --rail-border-w: 1.5;
+        --rail-shadow: drop-shadow(0 8px 16px rgba(35, 45, 48, 0.22));
+      }
+      .nav-rail.is-dark[data-theme="apollo"] {
+        --rail-bg: rgba(35, 45, 48, 0.96);
+        --rail-border: rgba(108, 232, 164, 0.48);
+        --rail-border-w: 1.5;
+        --rail-shadow: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.46));
+      }
+      .nav-rail[data-theme="mint"] {
+        width: 34px;
+        padding: 8px 5px;
+        --rail-bg: rgba(246, 242, 223, 0.95);
+        --rail-border: #234A42;
+        --rail-border-w: 1.5;
+        --rail-shadow: drop-shadow(0 8px 16px rgba(29, 59, 53, 0.18));
+      }
+      .nav-rail.is-dark[data-theme="mint"] {
+        --rail-bg: rgba(19, 38, 34, 0.94);
+        --rail-border: #7EC5A9;
+        --rail-border-w: 1.5;
+        --rail-shadow: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.46));
+      }
+      .nav-rail[data-theme="sky"] {
+        width: 34px;
+        padding: 8px 5px;
+        --rail-bg: rgba(250, 245, 232, 0.95);
+        --rail-border: #B8733B;
+        --rail-border-w: 1.5;
+        --rail-shadow: drop-shadow(0 8px 16px rgba(28, 58, 78, 0.18));
+      }
+      .nav-rail.is-dark[data-theme="sky"] {
+        --rail-bg: rgba(19, 36, 46, 0.94);
+        --rail-border: #C98449;
+        --rail-border-w: 1.5;
+        --rail-shadow: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.46));
+      }
+      .nav-rail[data-theme="glass"] {
+        width: 24px;
+        padding: 6px 0;
+        --rail-bg: rgba(255, 255, 255, 0.78);
+        --rail-border: rgba(128, 136, 148, 0.36);
+        --rail-border-w: 1;
+        --rail-shadow: drop-shadow(0 8px 18px rgba(15, 23, 42, 0.14));
+      }
+      .nav-rail.is-dark[data-theme="glass"] {
+        --rail-bg: rgba(36, 40, 48, 0.76);
+        --rail-border: rgba(186, 194, 206, 0.34);
+        --rail-border-w: 1;
+        --rail-shadow: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.46));
+      }
+      .nav-rail-bg {
+        position: absolute;
+        top: 0;
+        right: 0;
+        width: 64px;
+        height: 100%;
+        pointer-events: none;
+        z-index: 0;
+        overflow: visible;
+        filter: var(--rail-shadow);
+        transition: opacity 0.18s ease;
+      }
+      .nav-rail[data-theme="glass"]:not(.is-dock-active) .nav-rail-bg {
+        opacity: 0;
+      }
+      .nav-rail-bg-path {
+        fill: var(--rail-bg);
+        stroke: var(--rail-border);
+        stroke-width: var(--rail-border-w, 1.5);
+        stroke-linejoin: round;
+      }
+      .nav-rail[data-theme="glass"] .nav-ticks {
+        align-items: center;
+      }
+      .nav-rail[data-theme="glass"] .nav-tick {
+        width: 24px;
+        min-width: 24px;
+        justify-content: center;
+      }
+      .nav-rail[data-theme="glass"] .nav-tick-num {
+        display: none;
+      }
+      .nav-rail[data-theme="glass"] .nav-tick-bar {
+        background: rgba(100, 116, 139, 0.42);
+      }
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick-bar {
+        background: rgba(203, 213, 225, 0.36);
+      }
+      .nav-rail[data-theme="glass"] .nav-tick:hover .nav-tick-bar {
+        background: rgba(10, 122, 255, 0.80);
+      }
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick:hover .nav-tick-bar {
+        background: rgba(100, 210, 255, 0.88);
+      }
+      .nav-rail[data-theme="glass"] .nav-tick.is-active .nav-tick-bar {
+        width: 11px;
+        background: #0A7AFF;
+        box-shadow: 0 0 0 2.5px rgba(10, 122, 255, 0.18);
+      }
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick.is-active .nav-tick-bar {
+        background: #64D2FF;
+        box-shadow: 0 0 0 2.5px rgba(100, 210, 255, 0.22);
+      }
+      .nav-rail[data-theme="mint"] .nav-tick-num { color: #1D3B35; }
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick-num { color: #F6F2DF; }
+      .nav-rail[data-theme="mint"] .nav-tick-bar { background: rgba(79, 140, 124, 0.46); }
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick-bar { background: rgba(126, 197, 169, 0.34); }
+      .nav-rail[data-theme="mint"] .nav-tick:hover .nav-tick-bar { background: #4F8C7C; }
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick:hover .nav-tick-bar { background: #7EC5A9; }
+      .nav-rail[data-theme="mint"] .nav-tick.is-active .nav-tick-bar { background: #D8573A; box-shadow: 0 0 0 2px rgba(216, 87, 58, 0.22); }
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick.is-active .nav-tick-bar { background: #F27B5E; box-shadow: 0 0 0 2px rgba(242, 123, 94, 0.24); }
+      .nav-rail[data-theme="sky"] .nav-tick-num { color: #1C3A4E; }
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick-num { color: #FAF5E8; }
+      .nav-rail[data-theme="sky"] .nav-tick-bar { background: rgba(43, 120, 169, 0.44); }
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick-bar { background: rgba(127, 181, 216, 0.34); }
+      .nav-rail[data-theme="sky"] .nav-tick:hover .nav-tick-bar { background: #2B78A9; }
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick:hover .nav-tick-bar { background: #7FB5D8; }
+      .nav-rail[data-theme="sky"] .nav-tick.is-active .nav-tick-bar { background: #DD4F22; box-shadow: 0 0 0 2px rgba(221, 79, 34, 0.22); }
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick.is-active .nav-tick-bar { background: #F06449; box-shadow: 0 0 0 2px rgba(240, 100, 73, 0.24); }
+      .nav-rail[data-theme="mint"] .nav-search-btn { color: #4F8C7C; }
+      .nav-rail.is-dark[data-theme="mint"] .nav-search-btn { color: #7EC5A9; }
+      .nav-rail[data-theme="sky"] .nav-search-btn { color: #2B78A9; }
+      .nav-rail.is-dark[data-theme="sky"] .nav-search-btn { color: #7FB5D8; }
+      .nav-rail[data-theme="glass"] .nav-search-btn { color: rgba(100, 116, 139, 0.72); }
+      .nav-rail.is-dark[data-theme="glass"] .nav-search-btn { color: rgba(203, 213, 225, 0.72); }
       .nav-rail.is-revealed {
         opacity: 1;
         pointer-events: auto;
@@ -1755,13 +2007,15 @@ export function createDesktopNavigatorController({
         transform: translateY(-50%) translateX(6px);
       }
       .nav-search-btn {
+        position: relative;
+        z-index: 1;
         display: none;
         width: 22px;
         height: 22px;
         border-radius: 9999px;
         border: none;
         background: transparent;
-        color: rgba(100, 116, 139, 0.72);
+        color: #2D6E96;
         align-items: center;
         justify-content: center;
         cursor: pointer;
@@ -1775,100 +2029,437 @@ export function createDesktopNavigatorController({
       }
       .nav-search-btn:hover {
         transform: scale(1.08);
-        background: rgba(15, 23, 42, 0.08);
-        color: #0A7AFF;
+        background: rgba(45, 110, 150, 0.10);
+        color: #2D6E96;
       }
       .nav-rail.is-dark .nav-search-btn {
-        color: rgba(203, 213, 225, 0.72);
+        color: #6CE8A4;
       }
       .nav-rail.is-dark .nav-search-btn:hover {
-        background: rgba(255, 255, 255, 0.14);
-        color: #64D2FF;
+        background: rgba(108, 232, 164, 0.14);
+        color: #6CE8A4;
       }
       .nav-ticks {
-        width: 24px;
-        max-height: calc(62vh - 32px);
+        position: relative;
+        z-index: 1;
+        width: calc(100% + 28px);
+        margin-left: -28px;
+        padding: 6px 0 6px 28px;
+        box-sizing: border-box;
+        max-height: calc(62vh - 56px);
         overflow-y: auto;
-        overflow-x: visible;
+        overflow-x: hidden;
         display: flex;
         flex-direction: column;
-        align-items: center;
-        gap: 6px;
-        padding: 2px 0;
+        align-items: flex-end;
+        gap: 5px;
         scrollbar-width: none;
+      }
+      .nav-rail-divider {
+        width: 16px;
+        height: 1px;
+        background: rgba(60, 58, 52, 0.22);
+        position: relative;
+        z-index: 1;
+        flex-shrink: 0;
+        align-self: flex-end;
+        margin-right: 4px;
+      }
+      .nav-rail.is-dark .nav-rail-divider {
+        background: rgba(108, 232, 164, 0.26);
+      }
+      .nav-rail[data-theme="mint"] .nav-rail-divider {
+        background: rgba(79, 140, 124, 0.28);
+      }
+      .nav-rail.is-dark[data-theme="mint"] .nav-rail-divider {
+        background: rgba(126, 197, 169, 0.26);
+      }
+      .nav-rail[data-theme="sky"] .nav-rail-divider {
+        background: rgba(43, 120, 169, 0.26);
+      }
+      .nav-rail.is-dark[data-theme="sky"] .nav-rail-divider {
+        background: rgba(127, 181, 216, 0.26);
+      }
+      .nav-rail[data-theme="glass"] .nav-rail-divider {
+        width: 12px;
+        align-self: center;
+        margin-right: 0;
+        background: rgba(100, 116, 139, 0.28);
+      }
+      .nav-rail.is-dark[data-theme="glass"] .nav-rail-divider {
+        background: rgba(203, 213, 225, 0.24);
+      }
+      .nav-bottom-btn {
+        display: inline-flex;
+        width: 22px;
+        height: 22px;
+        border-radius: 9999px;
+        border: none;
+        background: transparent;
+        color: #2D6E96;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        padding: 0;
+        position: relative;
+        z-index: 1;
+        flex-shrink: 0;
+        align-self: flex-end;
+        margin-right: 1px;
+        transition: background 0.16s ease, color 0.16s ease, transform 0.16s ease;
+      }
+      .nav-bottom-btn:hover {
+        transform: scale(1.08);
+        background: rgba(45, 110, 150, 0.10);
+        color: #2D6E96;
+      }
+      .nav-rail.is-dark .nav-bottom-btn {
+        color: #6CE8A4;
+      }
+      .nav-rail.is-dark .nav-bottom-btn:hover {
+        background: rgba(108, 232, 164, 0.14);
+        color: #6CE8A4;
+      }
+      .nav-rail[data-theme="mint"] .nav-bottom-btn {
+        color: #4F8C7C;
+      }
+      .nav-rail[data-theme="mint"] .nav-bottom-btn:hover {
+        background: rgba(79, 140, 124, 0.12);
+        color: #4F8C7C;
+      }
+      .nav-rail.is-dark[data-theme="mint"] .nav-bottom-btn {
+        color: #7EC5A9;
+      }
+      .nav-rail.is-dark[data-theme="mint"] .nav-bottom-btn:hover {
+        background: rgba(126, 197, 169, 0.14);
+        color: #7EC5A9;
+      }
+      .nav-rail[data-theme="sky"] .nav-bottom-btn {
+        color: #2B78A9;
+      }
+      .nav-rail[data-theme="sky"] .nav-bottom-btn:hover {
+        background: rgba(43, 120, 169, 0.12);
+        color: #2B78A9;
+      }
+      .nav-rail.is-dark[data-theme="sky"] .nav-bottom-btn {
+        color: #7FB5D8;
+      }
+      .nav-rail.is-dark[data-theme="sky"] .nav-bottom-btn:hover {
+        background: rgba(127, 181, 216, 0.14);
+        color: #7FB5D8;
+      }
+      .nav-rail[data-theme="glass"] .nav-bottom-btn {
+        align-self: center;
+        margin-right: 0;
+        color: rgba(100, 116, 139, 0.72);
+      }
+      .nav-rail[data-theme="glass"] .nav-bottom-btn:hover {
+        background: rgba(10, 122, 255, 0.10);
+        color: #0A7AFF;
+      }
+      .nav-rail.is-dark[data-theme="glass"] .nav-bottom-btn {
+        color: rgba(203, 213, 225, 0.72);
+      }
+      .nav-rail.is-dark[data-theme="glass"] .nav-bottom-btn:hover {
+        background: rgba(100, 210, 255, 0.14);
+        color: #64D2FF;
       }
       .nav-ticks::-webkit-scrollbar {
         display: none;
       }
       .nav-tick {
         position: relative;
-        width: 24px;
-        height: 10px;
-        border: none;
+        width: auto;
+        min-width: 100%;
+        height: 15px;
+        border: 1px solid transparent;
+        border-radius: 9999px;
         background: transparent;
-        padding: 0;
+        padding: 0 5px;
+        box-sizing: border-box;
         display: flex;
         align-items: center;
-        justify-content: center;
+        gap: 4px;
+        justify-content: flex-end;
         cursor: pointer;
         flex-shrink: 0;
+        transform-origin: right center;
+        will-change: transform;
+        transition: transform 0.14s cubic-bezier(0.32, 0.72, 0, 1);
+      }
+      .nav-rail.is-dock-active .nav-tick {
+        transition: transform 0.06s ease-out;
+      }
+      .nav-tick.is-dock-peak {
+        z-index: 3;
+        background: #2D6E96;
+        border: 1px solid #3C3A34;
+        box-shadow: 0 2px 0 #3C3A34, 0 4px 10px rgba(35, 45, 48, 0.24);
+      }
+      .nav-rail.is-dark .nav-tick.is-dock-peak {
+        background: #6CE8A4;
+        border: 1px solid #6CE8A4;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
+      }
+      .nav-tick.is-dock-peak .nav-tick-num {
+        opacity: 1;
+        font-weight: 800;
+        color: #F6F2E4;
+      }
+      .nav-rail.is-dark .nav-tick.is-dock-peak .nav-tick-num {
+        color: #161E21;
+      }
+      .nav-tick.is-dock-peak .nav-tick-bar {
+        width: 9px;
+        opacity: 1;
+        background: #F0BD59;
+      }
+      .nav-rail.is-dark .nav-tick.is-dock-peak .nav-tick-bar {
+        background: #161E21;
+      }
+      .nav-tick-num {
+        flex-shrink: 0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 8.5px;
+        font-weight: 700;
+        line-height: 1;
+        color: #1F3138;
+        opacity: 0;
+        transition: opacity 0.15s ease;
+        pointer-events: none;
+      }
+      .nav-rail.is-dark .nav-tick-num {
+        color: #FAF6E8;
+      }
+      .nav-rail:hover .nav-tick-num,
+      .nav-tick.is-active .nav-tick-num,
+      .nav-tick:hover .nav-tick-num {
+        opacity: 0.78;
       }
       .nav-tick-bar {
         display: block;
-        width: 8px;
+        flex-shrink: 0;
+        width: 7px;
         height: 2.5px;
         border-radius: 9999px;
-        background: rgba(100, 116, 139, 0.42);
+        background: rgba(45, 110, 150, 0.40);
         transition: width 0.2s cubic-bezier(0.32, 0.72, 0, 1), height 0.2s ease, background 0.18s ease, opacity 0.18s ease, box-shadow 0.2s ease;
       }
       .nav-rail.is-dark .nav-tick-bar {
-        background: rgba(203, 213, 225, 0.36);
+        background: rgba(108, 232, 164, 0.30);
       }
       .nav-tick.is-archived .nav-tick-bar {
         opacity: 0.45;
       }
       .nav-tick:hover .nav-tick-bar {
-        width: 14px;
         opacity: 1;
-        background: rgba(10, 122, 255, 0.80);
+        background: #2D6E96;
       }
       .nav-rail.is-dark .nav-tick:hover .nav-tick-bar {
         opacity: 1;
-        background: rgba(100, 210, 255, 0.88);
+        background: #6CE8A4;
+      }
+      .nav-rail.is-dock-active .nav-tick:not(.is-dock-peak):not(.is-active):hover .nav-tick-bar {
+        width: 7px;
       }
       .nav-tick.is-active .nav-tick-bar {
-        width: 16px;
+        width: 11px;
         height: 3.5px;
         opacity: 1;
-        background: #0A7AFF;
-        box-shadow: 0 0 0 2.5px rgba(10, 122, 255, 0.18);
+        background: #D46B43;
+        box-shadow: 0 0 0 2px rgba(212, 107, 67, 0.22);
       }
       .nav-rail.is-dark .nav-tick.is-active .nav-tick-bar {
         opacity: 1;
-        background: #64D2FF;
-        box-shadow: 0 0 0 2.5px rgba(100, 210, 255, 0.22);
+        background: #D46B43;
+        box-shadow: 0 0 0 2px rgba(212, 107, 67, 0.22);
       }
       .nav-tick.is-starred .nav-tick-bar {
-        background: #F59E0B;
-        box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.24);
+        background: #E8A838;
+        box-shadow: 0 0 0 2px rgba(232, 168, 56, 0.26);
       }
       .nav-tick.is-starred.is-active .nav-tick-bar {
-        background: #F59E0B;
-        box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.34);
+        background: #E8A838;
+        box-shadow: 0 0 0 2.5px rgba(232, 168, 56, 0.34);
+      }
+      /* 凸起峰值胶囊（is-dock-peak）：4 套主题浅深高对比着色 + .is-active/.is-starred 组合可读性 */
+      .nav-rail[data-theme="apollo"] .nav-tick.is-dock-peak {
+        background: #2D6E96;
+        border: 1px solid #3C3A34;
+        box-shadow: 0 2px 0 #3C3A34, 0 4px 10px rgba(35, 45, 48, 0.24);
+      }
+      .nav-rail[data-theme="apollo"] .nav-tick.is-dock-peak .nav-tick-num,
+      .nav-rail[data-theme="apollo"] .nav-tick.is-dock-peak.is-active .nav-tick-num,
+      .nav-rail[data-theme="apollo"] .nav-tick.is-dock-peak.is-starred .nav-tick-num,
+      .nav-rail[data-theme="apollo"] .nav-tick.is-dock-peak:hover .nav-tick-num {
+        opacity: 1;
+        color: #F6F2E4;
+      }
+      .nav-rail[data-theme="apollo"] .nav-tick.is-dock-peak .nav-tick-bar,
+      .nav-rail[data-theme="apollo"] .nav-tick.is-dock-peak:hover .nav-tick-bar,
+      .nav-rail[data-theme="apollo"] .nav-tick.is-dock-peak.is-active .nav-tick-bar,
+      .nav-rail[data-theme="apollo"] .nav-tick.is-dock-peak.is-starred .nav-tick-bar,
+      .nav-rail[data-theme="apollo"] .nav-tick.is-dock-peak.is-starred.is-active .nav-tick-bar {
+        background: #F0BD59;
+        box-shadow: none;
+      }
+      .nav-rail.is-dark[data-theme="apollo"] .nav-tick.is-dock-peak {
+        background: #6CE8A4;
+        border: 1px solid #6CE8A4;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
+      }
+      .nav-rail.is-dark[data-theme="apollo"] .nav-tick.is-dock-peak .nav-tick-num,
+      .nav-rail.is-dark[data-theme="apollo"] .nav-tick.is-dock-peak.is-active .nav-tick-num,
+      .nav-rail.is-dark[data-theme="apollo"] .nav-tick.is-dock-peak.is-starred .nav-tick-num,
+      .nav-rail.is-dark[data-theme="apollo"] .nav-tick.is-dock-peak:hover .nav-tick-num {
+        opacity: 1;
+        color: #161E21;
+      }
+      .nav-rail.is-dark[data-theme="apollo"] .nav-tick.is-dock-peak .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="apollo"] .nav-tick.is-dock-peak:hover .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="apollo"] .nav-tick.is-dock-peak.is-active .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="apollo"] .nav-tick.is-dock-peak.is-starred .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="apollo"] .nav-tick.is-dock-peak.is-starred.is-active .nav-tick-bar {
+        background: #161E21;
+        box-shadow: none;
+      }
+
+      .nav-rail[data-theme="mint"] .nav-tick.is-dock-peak {
+        background: #D8573A;
+        border: 1px solid #234A42;
+        box-shadow: 0 2px 0 rgba(35, 74, 66, 0.42);
+      }
+      .nav-rail[data-theme="mint"] .nav-tick.is-dock-peak .nav-tick-num,
+      .nav-rail[data-theme="mint"] .nav-tick.is-dock-peak.is-active .nav-tick-num,
+      .nav-rail[data-theme="mint"] .nav-tick.is-dock-peak.is-starred .nav-tick-num,
+      .nav-rail[data-theme="mint"] .nav-tick.is-dock-peak:hover .nav-tick-num {
+        opacity: 1;
+        color: #FAF6E6;
+      }
+      .nav-rail[data-theme="mint"] .nav-tick.is-dock-peak .nav-tick-bar,
+      .nav-rail[data-theme="mint"] .nav-tick.is-dock-peak:hover .nav-tick-bar,
+      .nav-rail[data-theme="mint"] .nav-tick.is-dock-peak.is-active .nav-tick-bar,
+      .nav-rail[data-theme="mint"] .nav-tick.is-dock-peak.is-starred .nav-tick-bar,
+      .nav-rail[data-theme="mint"] .nav-tick.is-dock-peak.is-starred.is-active .nav-tick-bar {
+        background: #FAF6E6;
+        box-shadow: none;
+      }
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick.is-dock-peak {
+        background: #F27B5E;
+        border: 1px solid #F27B5E;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
+      }
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick.is-dock-peak .nav-tick-num,
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick.is-dock-peak.is-active .nav-tick-num,
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick.is-dock-peak.is-starred .nav-tick-num,
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick.is-dock-peak:hover .nav-tick-num {
+        opacity: 1;
+        color: #132622;
+      }
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick.is-dock-peak .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick.is-dock-peak:hover .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick.is-dock-peak.is-active .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick.is-dock-peak.is-starred .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="mint"] .nav-tick.is-dock-peak.is-starred.is-active .nav-tick-bar {
+        background: #132622;
+        box-shadow: none;
+      }
+
+      .nav-rail[data-theme="sky"] .nav-tick.is-dock-peak {
+        background: #DD4F22;
+        border: 1px solid #1C3A4E;
+        box-shadow: 0 2px 0 rgba(28, 58, 78, 0.36);
+      }
+      .nav-rail[data-theme="sky"] .nav-tick.is-dock-peak .nav-tick-num,
+      .nav-rail[data-theme="sky"] .nav-tick.is-dock-peak.is-active .nav-tick-num,
+      .nav-rail[data-theme="sky"] .nav-tick.is-dock-peak.is-starred .nav-tick-num,
+      .nav-rail[data-theme="sky"] .nav-tick.is-dock-peak:hover .nav-tick-num {
+        opacity: 1;
+        color: #FBF7EC;
+      }
+      .nav-rail[data-theme="sky"] .nav-tick.is-dock-peak .nav-tick-bar,
+      .nav-rail[data-theme="sky"] .nav-tick.is-dock-peak:hover .nav-tick-bar,
+      .nav-rail[data-theme="sky"] .nav-tick.is-dock-peak.is-active .nav-tick-bar,
+      .nav-rail[data-theme="sky"] .nav-tick.is-dock-peak.is-starred .nav-tick-bar,
+      .nav-rail[data-theme="sky"] .nav-tick.is-dock-peak.is-starred.is-active .nav-tick-bar {
+        background: #FBF7EC;
+        box-shadow: none;
+      }
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick.is-dock-peak {
+        background: #F06449;
+        border: 1px solid #F06449;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
+      }
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick.is-dock-peak .nav-tick-num,
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick.is-dock-peak.is-active .nav-tick-num,
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick.is-dock-peak.is-starred .nav-tick-num,
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick.is-dock-peak:hover .nav-tick-num {
+        opacity: 1;
+        color: #13242E;
+      }
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick.is-dock-peak .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick.is-dock-peak:hover .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick.is-dock-peak.is-active .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick.is-dock-peak.is-starred .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="sky"] .nav-tick.is-dock-peak.is-starred.is-active .nav-tick-bar {
+        background: #13242E;
+        box-shadow: none;
+      }
+
+      .nav-rail[data-theme="glass"] .nav-tick.is-dock-peak {
+        background: #0A7AFF;
+        border: 1px solid #0A7AFF;
+        box-shadow: 0 2px 8px rgba(10, 122, 255, 0.32);
+      }
+      .nav-rail[data-theme="glass"] .nav-tick.is-dock-peak .nav-tick-num,
+      .nav-rail[data-theme="glass"] .nav-tick.is-dock-peak.is-active .nav-tick-num,
+      .nav-rail[data-theme="glass"] .nav-tick.is-dock-peak.is-starred .nav-tick-num,
+      .nav-rail[data-theme="glass"] .nav-tick.is-dock-peak:hover .nav-tick-num {
+        opacity: 1;
+        color: #FFFFFF;
+      }
+      .nav-rail[data-theme="glass"] .nav-tick.is-dock-peak .nav-tick-bar,
+      .nav-rail[data-theme="glass"] .nav-tick.is-dock-peak:hover .nav-tick-bar,
+      .nav-rail[data-theme="glass"] .nav-tick.is-dock-peak.is-active .nav-tick-bar,
+      .nav-rail[data-theme="glass"] .nav-tick.is-dock-peak.is-starred .nav-tick-bar,
+      .nav-rail[data-theme="glass"] .nav-tick.is-dock-peak.is-starred.is-active .nav-tick-bar {
+        width: 9px;
+        background: #FFFFFF;
+        box-shadow: none;
+      }
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick.is-dock-peak {
+        background: #64D2FF;
+        border: 1px solid #64D2FF;
+        box-shadow: 0 2px 10px rgba(100, 210, 255, 0.34);
+      }
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick.is-dock-peak .nav-tick-num,
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick.is-dock-peak.is-active .nav-tick-num,
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick.is-dock-peak.is-starred .nav-tick-num,
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick.is-dock-peak:hover .nav-tick-num {
+        opacity: 1;
+        color: #0F172A;
+      }
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick.is-dock-peak .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick.is-dock-peak:hover .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick.is-dock-peak.is-active .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick.is-dock-peak.is-starred .nav-tick-bar,
+      .nav-rail.is-dark[data-theme="glass"] .nav-tick.is-dock-peak.is-starred.is-active .nav-tick-bar {
+        background: #0F172A;
+        box-shadow: none;
       }
       .nav-preview {
         position: fixed;
-        right: 40px;
+        right: 68px;
         top: 50%;
         width: 248px;
         padding: 10px 12px;
         border-radius: 14px;
-        border: 1px solid rgba(134, 142, 154, 0.32);
-        background: linear-gradient(160deg, rgba(255, 255, 255, 0.76) 0%, rgba(248, 250, 253, 0.54) 100%);
+        border: 1.5px solid #3C3A34;
+        background: #EBE6D8;
         backdrop-filter: blur(18px) saturate(190%);
         -webkit-backdrop-filter: blur(18px) saturate(190%);
-        box-shadow: 0 16px 38px -10px rgba(15, 23, 42, 0.20), inset 0 1px 1.2px rgba(255, 255, 255, 0.94);
-        color: rgba(24, 28, 34, 0.92);
+        box-shadow: 0 12px 28px -8px rgba(35, 45, 48, 0.24);
+        color: #232D30;
         pointer-events: none;
         opacity: 0;
         transform: translateY(-50%) translateX(6px) scale(0.97);
@@ -1881,28 +2472,61 @@ export function createDesktopNavigatorController({
         transform: translateY(-50%) translateX(0) scale(1);
       }
       .nav-preview.is-dark {
+        border-color: rgba(108, 232, 164, 0.44);
+        background: #232D30;
+        box-shadow: 0 18px 40px -10px rgba(0, 0, 0, 0.58);
+        color: #F6F2E4;
+      }
+      .nav-preview[data-theme="mint"] { border-color: #234A42; background: #FAF6E6; color: #1D3B35; }
+      .nav-preview.is-dark[data-theme="mint"] { border-color: #7EC5A9; background: #19322C; color: #F6F2DF; }
+      .nav-preview[data-theme="mint"] .nav-preview-head { color: #D8573A; }
+      .nav-preview.is-dark[data-theme="mint"] .nav-preview-head { color: #7EC5A9; }
+      .nav-preview[data-theme="sky"] { border-color: #B8733B; background: #FBF7EC; color: #1C3A4E; }
+      .nav-preview.is-dark[data-theme="sky"] { border-color: #C98449; background: #18303D; color: #FAF5E8; }
+      .nav-preview[data-theme="sky"] .nav-preview-head { color: #DD4F22; }
+      .nav-preview.is-dark[data-theme="sky"] .nav-preview-head { color: #7FB5D8; }
+      .nav-preview[data-theme="glass"] {
+        right: 58px;
+        border: 1px solid rgba(134, 142, 154, 0.32);
+        background: linear-gradient(160deg, rgba(255, 255, 255, 0.76) 0%, rgba(248, 250, 253, 0.54) 100%);
+        box-shadow: 0 16px 38px -10px rgba(15, 23, 42, 0.20), inset 0 1px 1.2px rgba(255, 255, 255, 0.94);
+        color: rgba(24, 28, 34, 0.92);
+      }
+      .nav-preview.is-dark[data-theme="glass"] {
         border-color: rgba(186, 194, 206, 0.28);
         background: linear-gradient(160deg, rgba(36, 40, 48, 0.74) 0%, rgba(22, 26, 34, 0.62) 100%);
         box-shadow: 0 18px 40px -10px rgba(0, 0, 0, 0.58), inset 0 1px 1px rgba(255, 255, 255, 0.22);
         color: rgba(248, 250, 252, 0.94);
       }
+      .nav-preview[data-theme="glass"] .nav-preview-head { color: #0A7AFF; font-family: inherit; }
+      .nav-preview.is-dark[data-theme="glass"] .nav-preview-head { color: #64D2FF; }
       .nav-preview-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 6px;
         margin-bottom: 4px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 11px;
         font-weight: 600;
-        color: #0A7AFF;
+        color: #D46B43;
       }
       .nav-preview.is-dark .nav-preview-head {
-        color: #64D2FF;
+        color: #6CE8A4;
       }
       .nav-preview-star {
         color: #F59E0B;
         font-size: 11px;
         font-weight: 600;
+      }
+      .nav-preview-star-hint {
+        color: #64748B;
+        font-size: 10px;
+        font-weight: 500;
+        opacity: 0.65;
+      }
+      .nav-preview.is-dark .nav-preview-star-hint {
+        color: #94A3B8;
       }
       .nav-preview-text {
         font-size: 12px;
@@ -1992,28 +2616,108 @@ export function createDesktopNavigatorController({
         display: flex;
         flex-direction: column;
         border-radius: 20px;
-        border: 1px solid rgba(134, 142, 154, 0.36);
-        background: linear-gradient(160deg, rgba(255, 255, 255, 0.84) 0%, rgba(246, 248, 252, 0.72) 100%);
+        border: 2px solid #B8733B;
+        background: #FAF5E8;
         backdrop-filter: blur(26px) saturate(195%);
         -webkit-backdrop-filter: blur(26px) saturate(195%);
-        box-shadow: 0 28px 68px -16px rgba(15, 23, 42, 0.28), 0 4px 14px rgba(15, 23, 42, 0.08), inset 0 1.2px 1.6px rgba(255, 255, 255, 0.96);
-        color: rgba(20, 24, 30, 0.94);
+        box-shadow: 0 14px 0 -6px rgba(127, 181, 216, 0.44), 0 28px 60px rgba(28, 58, 78, 0.24);
+        color: #1C3A4E;
         overflow: hidden;
         box-sizing: border-box;
       }
       .nav-modal-wrap.is-dark .nav-panel {
-        border-color: rgba(186, 194, 206, 0.30);
-        background: linear-gradient(160deg, rgba(34, 38, 46, 0.84) 0%, rgba(22, 26, 34, 0.76) 100%);
-        box-shadow: 0 30px 76px -14px rgba(0, 0, 0, 0.68), inset 0 1px 1.2px rgba(255, 255, 255, 0.24);
-        color: rgba(245, 248, 252, 0.94);
+        border: 2px solid #C98449;
+        background: #13242E;
+        box-shadow: 0 14px 0 -6px rgba(20, 44, 58, 0.58), 0 28px 64px rgba(0, 0, 0, 0.58);
+        color: #FAF5E8;
       }
       .nav-search-head {
         display: flex;
         align-items: center;
         gap: 10px;
         padding: 13px 16px 10px;
-        border-bottom: 1px solid rgba(120, 128, 140, 0.16);
+        background: #FBF7EC;
+        border-bottom: 1.5px solid #B8733B;
       }
+      .nav-modal-wrap.is-dark .nav-search-head {
+        background: #18303D;
+        border-bottom-color: #C98449;
+      }
+      /* apollo */
+      .nav-modal-wrap[data-theme="apollo"] .nav-panel {
+        border: 2px solid #3C3A34;
+        background: #EBE6D8;
+        box-shadow: 0 14px 0 -6px rgba(60, 58, 52, 0.34), 0 28px 60px rgba(35, 45, 48, 0.26);
+        color: #232D30;
+      }
+      .nav-modal-wrap.is-dark[data-theme="apollo"] .nav-panel {
+        border: 2px solid rgba(108, 232, 164, 0.44);
+        background: #232D30;
+        box-shadow: 0 14px 0 -6px rgba(12, 18, 20, 0.58), 0 28px 64px rgba(0, 0, 0, 0.60);
+        color: #F6F2E4;
+      }
+      .nav-modal-wrap[data-theme="apollo"] .nav-search-head { background: #D7D2C4; border-bottom-color: #3C3A34; }
+      .nav-modal-wrap.is-dark[data-theme="apollo"] .nav-search-head { background: #192124; border-bottom-color: rgba(108, 232, 164, 0.44); }
+      .nav-modal-wrap[data-theme="apollo"] .nav-tab-btn.is-active,
+      .nav-modal-wrap[data-theme="apollo"] .nav-chip.is-active { background: #2D6E96; border-color: #2D6E96; color: #F6F2E4; }
+      .nav-modal-wrap.is-dark[data-theme="apollo"] .nav-tab-btn.is-active,
+      .nav-modal-wrap.is-dark[data-theme="apollo"] .nav-chip.is-active { background: #6CE8A4; border-color: #6CE8A4; color: #192124; }
+      .nav-modal-wrap[data-theme="apollo"] .nav-item { background: #F6F2E4; border-color: rgba(60, 58, 52, 0.26); }
+      .nav-modal-wrap.is-dark[data-theme="apollo"] .nav-item { background: #192124; border-color: rgba(108, 232, 164, 0.28); }
+      .nav-modal-wrap[data-theme="apollo"] .nav-item.is-selected { background: #FFFBF0; border-color: #D46B43; box-shadow: 3px 3px 0 rgba(212, 107, 67, 0.22); }
+      .nav-modal-wrap.is-dark[data-theme="apollo"] .nav-item.is-selected { background: #2A363A; border-color: #D46B43; box-shadow: 3px 3px 0 rgba(212, 107, 67, 0.26); }
+      .nav-modal-wrap[data-theme="apollo"] .nav-act-btn:hover { border-color: #D46B43; color: #D46B43; }
+      .nav-modal-wrap.is-dark[data-theme="apollo"] .nav-act-btn:hover { border-color: #6CE8A4; color: #6CE8A4; }
+      /* mint */
+      .nav-modal-wrap[data-theme="mint"] .nav-panel {
+        border: 2px solid #234A42;
+        background: #F6F2DF;
+        box-shadow: 0 14px 0 -6px rgba(126, 197, 169, 0.45), 0 28px 60px rgba(29, 59, 53, 0.22);
+        color: #1D3B35;
+      }
+      .nav-modal-wrap.is-dark[data-theme="mint"] .nav-panel {
+        border: 2px solid #7EC5A9;
+        background: #132622;
+        box-shadow: 0 14px 0 -6px rgba(10, 26, 22, 0.60), 0 28px 64px rgba(0, 0, 0, 0.58);
+        color: #F6F2DF;
+      }
+      .nav-modal-wrap[data-theme="mint"] .nav-search-head { background: #FAF6E6; border-bottom-color: #234A42; }
+      .nav-modal-wrap.is-dark[data-theme="mint"] .nav-search-head { background: #19322C; border-bottom-color: #7EC5A9; }
+      .nav-modal-wrap[data-theme="mint"] .nav-tab-btn.is-active,
+      .nav-modal-wrap[data-theme="mint"] .nav-chip.is-active { background: #4F8C7C; border-color: #4F8C7C; color: #FAF6E6; }
+      .nav-modal-wrap.is-dark[data-theme="mint"] .nav-tab-btn.is-active,
+      .nav-modal-wrap.is-dark[data-theme="mint"] .nav-chip.is-active { background: #7EC5A9; border-color: #7EC5A9; color: #132622; }
+      .nav-modal-wrap[data-theme="mint"] .nav-item { background: #FAF6E6; border-color: rgba(35, 74, 66, 0.22); }
+      .nav-modal-wrap.is-dark[data-theme="mint"] .nav-item { background: #19322C; border-color: rgba(126, 197, 169, 0.30); }
+      .nav-modal-wrap[data-theme="mint"] .nav-item.is-selected { background: #FFFDF5; border-color: #D8573A; box-shadow: 3px 3px 0 rgba(216, 87, 58, 0.22); }
+      .nav-modal-wrap.is-dark[data-theme="mint"] .nav-item.is-selected { background: #203F38; border-color: #F27B5E; box-shadow: 3px 3px 0 rgba(242, 123, 94, 0.24); }
+      .nav-modal-wrap[data-theme="mint"] .nav-act-btn:hover { border-color: #D8573A; color: #D8573A; }
+      .nav-modal-wrap.is-dark[data-theme="mint"] .nav-act-btn:hover { border-color: #F27B5E; color: #F27B5E; }
+      /* glass */
+      .nav-modal-wrap[data-theme="glass"] .nav-panel {
+        border: 1px solid rgba(134, 142, 154, 0.36);
+        background: linear-gradient(160deg, rgba(255, 255, 255, 0.84) 0%, rgba(246, 248, 252, 0.72) 100%);
+        box-shadow: 0 28px 68px -16px rgba(15, 23, 42, 0.28), 0 4px 14px rgba(15, 23, 42, 0.08), inset 0 1.2px 1.6px rgba(255, 255, 255, 0.96);
+        color: rgba(20, 24, 30, 0.94);
+      }
+      .nav-modal-wrap.is-dark[data-theme="glass"] .nav-panel {
+        border: 1px solid rgba(186, 194, 206, 0.30);
+        background: linear-gradient(160deg, rgba(34, 38, 46, 0.84) 0%, rgba(22, 26, 34, 0.76) 100%);
+        box-shadow: 0 30px 76px -14px rgba(0, 0, 0, 0.68), inset 0 1px 1.2px rgba(255, 255, 255, 0.24);
+        color: rgba(245, 248, 252, 0.94);
+      }
+      .nav-modal-wrap[data-theme="glass"] .nav-search-head { background: transparent; border-bottom: 1px solid rgba(120, 128, 140, 0.16); }
+      .nav-modal-wrap.is-dark[data-theme="glass"] .nav-search-head { background: transparent; border-bottom-color: rgba(120, 128, 140, 0.18); }
+      .nav-modal-wrap[data-theme="glass"] .nav-tab-btn.is-active { background: rgba(255, 255, 255, 0.88); color: #0A7AFF; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.10); }
+      .nav-modal-wrap.is-dark[data-theme="glass"] .nav-tab-btn.is-active { background: rgba(255, 255, 255, 0.16); color: #64D2FF; }
+      .nav-modal-wrap[data-theme="glass"] .nav-chip.is-active { background: #0A7AFF; border-color: #0A7AFF; color: #fff; }
+      .nav-modal-wrap.is-dark[data-theme="glass"] .nav-chip.is-active { background: rgba(100, 210, 255, 0.22); border-color: rgba(100, 210, 255, 0.62); color: #64D2FF; }
+      .nav-modal-wrap[data-theme="glass"] .nav-item { background: rgba(255, 255, 255, 0.34); border: 1px solid transparent; }
+      .nav-modal-wrap.is-dark[data-theme="glass"] .nav-item { background: rgba(255, 255, 255, 0.04); border-color: transparent; }
+      .nav-modal-wrap[data-theme="glass"] .nav-item.is-selected { background: rgba(10, 122, 255, 0.08); border-color: rgba(10, 122, 255, 0.32); box-shadow: none; }
+      .nav-modal-wrap.is-dark[data-theme="glass"] .nav-item.is-selected { background: rgba(100, 210, 255, 0.11); border-color: rgba(100, 210, 255, 0.34); box-shadow: none; }
+      .nav-modal-wrap[data-theme="glass"] .nav-act-btn:hover { border-color: #0A7AFF; color: #0A7AFF; }
+      .nav-modal-wrap.is-dark[data-theme="glass"] .nav-act-btn:hover { border-color: #64D2FF; color: #64D2FF; }
       .nav-search-icon {
         width: 16px;
         height: 16px;
@@ -2086,14 +2790,16 @@ export function createDesktopNavigatorController({
         transition: background 0.16s ease, opacity 0.16s ease, color 0.16s ease;
       }
       .nav-tab-btn.is-active {
-        background: rgba(255, 255, 255, 0.88);
-        color: #0A7AFF;
+        background: #2B78A9;
+        border-color: #2B78A9;
+        color: #FBF7EC;
         opacity: 1;
-        box-shadow: 0 1px 4px rgba(15, 23, 42, 0.10);
+        box-shadow: 0 1px 4px rgba(28, 58, 78, 0.14);
       }
       .nav-modal-wrap.is-dark .nav-tab-btn.is-active {
-        background: rgba(255, 255, 255, 0.16);
-        color: #64D2FF;
+        background: #7FB5D8;
+        border-color: #7FB5D8;
+        color: #0E1C24;
       }
       .nav-meta-wrap {
         display: inline-flex;
@@ -2211,15 +2917,15 @@ export function createDesktopNavigatorController({
         opacity: 1;
       }
       .nav-chip.is-active {
-        background: #0A7AFF;
-        border-color: #0A7AFF;
-        color: #fff;
+        background: #2B78A9;
+        border-color: #2B78A9;
+        color: #FBF7EC;
         opacity: 1;
       }
       .nav-modal-wrap.is-dark .nav-chip.is-active {
-        background: rgba(100, 210, 255, 0.22);
-        border-color: rgba(100, 210, 255, 0.62);
-        color: #64D2FF;
+        background: #7FB5D8;
+        border-color: #7FB5D8;
+        color: #0E1C24;
       }
       .nav-chip.is-star.is-active {
         background: #F59E0B;
@@ -2234,6 +2940,7 @@ export function createDesktopNavigatorController({
       .nav-results {
         flex: 1;
         overflow-y: auto;
+        overscroll-behavior: contain;
         padding: 8px 10px;
         display: flex;
         flex-direction: column;
@@ -2248,20 +2955,23 @@ export function createDesktopNavigatorController({
       .nav-item {
         padding: 9px 11px;
         border-radius: 12px;
-        border: 1px solid transparent;
-        background: rgba(255, 255, 255, 0.34);
-        transition: background 0.14s ease, border-color 0.14s ease;
+        border: 1.5px solid rgba(184, 115, 59, 0.24);
+        background: #FBF7EC;
+        transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
       }
       .nav-modal-wrap.is-dark .nav-item {
-        background: rgba(255, 255, 255, 0.04);
+        background: #18303D;
+        border-color: rgba(201, 132, 73, 0.28);
       }
       .nav-item.is-selected {
-        background: rgba(10, 122, 255, 0.08);
-        border-color: rgba(10, 122, 255, 0.32);
+        background: #FFFDF7;
+        border-color: #DD4F22;
+        box-shadow: 3px 3px 0 rgba(221, 79, 34, 0.20);
       }
       .nav-modal-wrap.is-dark .nav-item.is-selected {
-        background: rgba(100, 210, 255, 0.11);
-        border-color: rgba(100, 210, 255, 0.34);
+        background: #1D3948;
+        border-color: #F06449;
+        box-shadow: 3px 3px 0 rgba(240, 100, 73, 0.24);
       }
       .nav-item-top {
         display: flex;
@@ -2335,16 +3045,26 @@ export function createDesktopNavigatorController({
         border-color: rgba(203, 213, 225, 0.22);
       }
       .nav-act-btn:hover {
-        border-color: #0A7AFF;
-        color: #0A7AFF;
+        border-color: #DD4F22;
+        color: #DD4F22;
       }
       .nav-act-btn:disabled {
         opacity: 0.65;
         cursor: wait;
       }
       .nav-modal-wrap.is-dark .nav-act-btn:hover {
-        border-color: #64D2FF;
-        color: #64D2FF;
+        border-color: #F06449;
+        color: #F06449;
+      }
+      .nav-star-btn.is-starred {
+        color: #B45309;
+        border-color: rgba(245, 158, 11, 0.58);
+        background: rgba(245, 158, 11, 0.16);
+      }
+      .nav-modal-wrap.is-dark .nav-star-btn.is-starred {
+        color: #FBBF24;
+        border-color: rgba(251, 191, 36, 0.52);
+        background: rgba(251, 191, 36, 0.16);
       }
       .nav-snippet {
         font-size: 12.5px;
@@ -2616,29 +3336,113 @@ export function createDesktopNavigatorController({
         box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.26);
       }
       [${TRIGGER_ATTR}="1"] {
-        width: 26px;
-        height: 26px;
+        height: 27px;
+        width: auto;
+        padding: 0 8px;
+        gap: 4px;
         border-radius: 9999px;
-        border: none;
-        background: transparent;
-        color: rgba(51, 65, 85, 0.72);
+        border: 1.5px solid #B8733B;
+        background: #FAF5E8;
+        color: #1C3A4E;
+        box-shadow: 0 2px 0 rgba(184, 115, 59, 0.34);
+        font-size: 11px;
+        font-weight: 700;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        padding: 0;
-        margin: 0 2px;
+        margin: 0 6px 0 0;
         flex-shrink: 0;
         cursor: pointer;
-        transition: background-color 0.15s ease, color 0.15s ease;
+        white-space: nowrap;
+        transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
       }
       [${TRIGGER_ATTR}="1"]:hover {
+        border-color: #DD4F22;
+        color: #DD4F22;
+        background: #FBF7EC;
+      }
+      html[${DARK_ROOT_ATTR}="1"] [${TRIGGER_ATTR}="1"] {
+        background: #13242E;
+        border-color: #C98449;
+        color: #FAF5E8;
+        box-shadow: 0 2px 0 rgba(10, 22, 30, 0.56);
+      }
+      html[${DARK_ROOT_ATTR}="1"] [${TRIGGER_ATTR}="1"]:hover {
+        border-color: #F06449;
+        color: #F06449;
+        background: #18303D;
+      }
+      /* apollo */
+      html[${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"] {
+        background: #EBE6D8;
+        border-color: #3C3A34;
+        color: #232D30;
+        box-shadow: 0 2px 0 #3C3A34;
+      }
+      html[${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"]:hover {
+        border-color: #D46B43;
+        color: #D46B43;
+        background: #F6F2E4;
+      }
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"] {
+        background: #232D30;
+        border-color: rgba(108, 232, 164, 0.44);
+        color: #F6F2E4;
+        box-shadow: 0 2px 0 rgba(12, 18, 20, 0.68);
+      }
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"]:hover {
+        border-color: #6CE8A4;
+        color: #6CE8A4;
+        background: #2A363A;
+      }
+      /* mint */
+      html[${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"] {
+        background: #F6F2DF;
+        border-color: #234A42;
+        color: #1D3B35;
+        box-shadow: 0 2px 0 rgba(35, 74, 66, 0.34);
+      }
+      html[${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"]:hover {
+        border-color: #D8573A;
+        color: #D8573A;
+        background: #FAF6E6;
+      }
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"] {
+        background: #132622;
+        border-color: #7EC5A9;
+        color: #F6F2DF;
+        box-shadow: 0 2px 0 rgba(8, 20, 17, 0.62);
+      }
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"]:hover {
+        border-color: #F27B5E;
+        color: #F27B5E;
+        background: #19322C;
+      }
+      /* glass */
+      html[${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"] {
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        border: none;
+        background: transparent;
+        box-shadow: none;
+        color: rgba(51, 65, 85, 0.72);
+        margin: 0 4px 0 0;
+      }
+      html[${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"] .ag-nav-trigger-label {
+        display: none;
+      }
+      html[${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"]:hover {
         background: rgba(15, 23, 42, 0.07);
         color: #0A7AFF;
       }
-      html[${DARK_ROOT_ATTR}="1"] [${TRIGGER_ATTR}="1"] {
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"] {
+        background: transparent;
+        border: none;
+        box-shadow: none;
         color: rgba(226, 232, 240, 0.72);
       }
-      html[${DARK_ROOT_ATTR}="1"] [${TRIGGER_ATTR}="1"]:hover {
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"]:hover {
         background: rgba(255, 255, 255, 0.12);
         color: #64D2FF;
       }
@@ -2704,14 +3508,21 @@ export function createDesktopNavigatorController({
     }
     const footer = findMainComposerFooter();
     if (!footer) {
+      const hadTrigger = Boolean(triggerBtn);
       if (triggerBtn) {
         try {
           triggerBtn.remove?.();
         } catch {}
         triggerBtn = null;
+        triggerLabelEl = null;
       }
       triggerFooter = null;
       railRoot?.classList?.toggle?.('needs-fallback-search', true);
+      if (hadTrigger) {
+        try {
+          onTriggerChange?.(null);
+        } catch {}
+      }
       return false;
     }
     if (triggerBtn && triggerBtn.isConnected !== false && triggerFooter === footer) {
@@ -2735,8 +3546,13 @@ export function createDesktopNavigatorController({
     triggerBtn.setAttribute('title', getTextLabels().searchTip);
     triggerBtn.style.display = enabled ? 'inline-flex' : 'none';
     triggerBtn.innerHTML =
-      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.2" y2="16.2"></line></svg>';
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.2" y2="16.2"></line></svg>';
+    triggerLabelEl = document.createElement('span');
+    triggerLabelEl.className = 'ag-nav-trigger-label';
+    triggerLabelEl.textContent = getTextLabels().triggerLabel;
+    triggerBtn.appendChild(triggerLabelEl);
     triggerBtn.addEventListener('click', (e) => {
+      if (triggerBtn && triggerBtn.__agSuppressClickUntil && Date.now() < triggerBtn.__agSuppressClickUntil) return;
       e.stopPropagation?.();
       openSearch('current');
     });
@@ -2757,6 +3573,9 @@ export function createDesktopNavigatorController({
     }
 
     railRoot?.classList?.toggle?.('needs-fallback-search', false);
+    try {
+      onTriggerChange?.(triggerBtn);
+    } catch {}
     return true;
   }
 
@@ -2789,15 +3608,59 @@ export function createDesktopNavigatorController({
 
     railRoot = document.createElement('div');
     railRoot.className = 'nav-rail';
-    railRoot.addEventListener('mouseenter', () => {
+    railRoot.addEventListener('mouseenter', (e) => {
       isPointerOverRail = true;
       cancelRailHide();
       if (enabled && !isAnnotatorPanelOpen?.()) setRailRevealed(true);
+      if (enabled && !isAnnotatorPanelOpen?.() && Number.isFinite(e?.clientY)) {
+        lastRailPointerY = e.clientY;
+        updateRailDockWave(e.clientY);
+      }
     });
+    railRootMouseMoveHandler = (e) => {
+      if (
+        railBottomBtn &&
+        e?.target &&
+        (e.target === railBottomBtn ||
+          railBottomBtn.contains?.(e.target) ||
+          e.target.closest?.('[data-nav-scroll-bottom="1"]') === railBottomBtn)
+      ) {
+        isPointerOverRail = true;
+        cancelRailHide();
+        return;
+      }
+      const clientY = Number(e?.clientY);
+      if (!Number.isFinite(clientY)) return;
+      isPointerOverRail = true;
+      cancelRailHide();
+      if (bgBulgeTarget === 1 && lastRailPointerY !== null && Math.abs(clientY - lastRailPointerY) < 1.5) {
+        return;
+      }
+      lastRailPointerY = clientY;
+      updateRailDockWave(clientY);
+    };
+    railRoot.addEventListener('mousemove', railRootMouseMoveHandler);
     railRoot.addEventListener('mouseleave', () => {
       isPointerOverRail = false;
+      lastRailPointerY = null;
+      hidePreview();
+      resetRailDockWave();
       scheduleRailHide();
     });
+
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const makeSvgEl = (tag) =>
+      typeof document.createElementNS === 'function'
+        ? document.createElementNS(svgNs, tag)
+        : document.createElement(tag);
+    railBgSvg = makeSvgEl('svg');
+    railBgSvg.setAttribute?.('class', 'nav-rail-bg');
+    railBgSvg.classList?.add?.('nav-rail-bg');
+    railBgSvg.setAttribute?.('aria-hidden', 'true');
+    railBgPath = makeSvgEl('path');
+    railBgPath.setAttribute?.('class', 'nav-rail-bg-path');
+    railBgPath.classList?.add?.('nav-rail-bg-path');
+    railBgSvg.appendChild(railBgPath);
 
     // 兜底放大镜：仅在找不到 .agy-composer-footer 时随边缘热区显现
     railSearchBtn = document.createElement('button');
@@ -2814,6 +3677,34 @@ export function createDesktopNavigatorController({
 
     railTicksEl = document.createElement('div');
     railTicksEl.className = 'nav-ticks';
+    railTicksScrollHandler = () => {
+      if (isPointerOverRail && lastRailPointerY !== null) {
+        updateRailDockWave(lastRailPointerY);
+      }
+    };
+    railTicksEl.addEventListener('scroll', railTicksScrollHandler);
+
+    railDividerEl = document.createElement('div');
+    railDividerEl.className = 'nav-rail-divider';
+    railDividerEl.setAttribute('aria-hidden', 'true');
+
+    railBottomBtn = document.createElement('button');
+    railBottomBtn.type = 'button';
+    railBottomBtn.className = 'nav-bottom-btn';
+    railBottomBtn.setAttribute('data-nav-scroll-bottom', '1');
+    railBottomBtn.setAttribute('aria-label', getTextLabels().scrollBottomTip);
+    railBottomBtn.setAttribute('title', getTextLabels().scrollBottomTip);
+    railBottomBtn.innerHTML =
+      '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="4" x2="12" y2="16"></line><polyline points="7 11 12 16 17 11"></polyline><line x1="5" y1="20" x2="19" y2="20"></line></svg>';
+    railBottomBtn.addEventListener('mouseenter', () => {
+      isPointerOverRail = true;
+      cancelRailHide();
+      hidePreview();
+    });
+    railBottomBtn.addEventListener('click', (e) => {
+      e.stopPropagation?.();
+      scrollToConversationBottom();
+    });
 
     previewEl = document.createElement('div');
     previewEl.className = 'nav-preview';
@@ -2829,8 +3720,11 @@ export function createDesktopNavigatorController({
     toastEl = document.createElement('div');
     toastEl.className = 'nav-toast';
 
+    railRoot.appendChild(railBgSvg);
     railRoot.appendChild(railSearchBtn);
     railRoot.appendChild(railTicksEl);
+    railRoot.appendChild(railDividerEl);
+    railRoot.appendChild(railBottomBtn);
     railShadow.appendChild(railRoot);
     railShadow.appendChild(previewEl);
     railShadow.appendChild(toastEl);
@@ -2936,6 +3830,10 @@ export function createDesktopNavigatorController({
 
     resultsEl = document.createElement('div');
     resultsEl.className = 'nav-results';
+    resultsScrollHandler = () => {
+      lastModalScrollAt = Date.now();
+    };
+    resultsEl.addEventListener('scroll', resultsScrollHandler);
 
     const foot = document.createElement('div');
     foot.className = 'nav-foot';
@@ -2990,12 +3888,18 @@ export function createDesktopNavigatorController({
     if (triggerBtn) {
       triggerBtn.setAttribute('aria-label', t.searchTip);
       triggerBtn.setAttribute('title', t.searchTip);
+      const labelEl = triggerLabelEl || triggerBtn.querySelector?.('.ag-nav-trigger-label');
+      if (labelEl) labelEl.textContent = t.triggerLabel;
     }
   }
 
   function updateLocalizedStaticTexts() {
     const t = getTextLabels();
     updateShortcutButtonText();
+    if (railBottomBtn) {
+      railBottomBtn.setAttribute('aria-label', t.scrollBottomTip);
+      railBottomBtn.setAttribute('title', t.scrollBottomTip);
+    }
     if (modalInput) {
       modalInput.setAttribute('placeholder', t.searchPlaceholder);
     }
@@ -3065,17 +3969,33 @@ export function createDesktopNavigatorController({
     } catch {
       isDark = false;
     }
+    const railTheme = getRailTheme();
+    const modalTheme = getModalTheme();
     railRoot?.classList?.toggle?.('is-dark', isDark);
     previewEl?.classList?.toggle?.('is-dark', isDark);
     modalRoot?.classList?.toggle?.('is-dark', isDark);
+    railRoot?.setAttribute?.('data-theme', railTheme);
+    previewEl?.setAttribute?.('data-theme', railTheme);
+    modalRoot?.setAttribute?.('data-theme', modalTheme);
+    renderRailBg(bgBulgeCur, bgCyCur);
     try {
       document.documentElement?.setAttribute?.(DARK_ROOT_ATTR, isDark ? '1' : '0');
+      document.documentElement?.setAttribute?.(THEME_ROOT_ATTR, modalTheme);
     } catch {}
+  }
+
+  function setUiTheme(nextTheme) {
+    uiTheme = normalizeNavTheme(nextTheme);
+    syncTheme();
   }
 
   function clearHistoryIfConversationChanged(nextConvId = resolveConversationId()) {
     if (nextConvId === lastConvId) return false;
     lastConvId = nextConvId;
+    lastRailRenderKey = '';
+    lastModalRenderKey = '';
+    lastModalFilterKey = '';
+    railBaseMetrics = null;
     activeUserIndex = 0;
     renderedLimit = PAGE_SIZE;
     expandedItemId = null;
@@ -3113,6 +4033,203 @@ export function createDesktopNavigatorController({
     return true;
   }
 
+  function buildRailBgPathD(H, baseW, bulgeRatio, pointerRelY) {
+    const rightX = 63;
+    const x0 = rightX - baseW;
+    const bulgePx = 22 * Math.max(0, Math.min(1, bulgeRatio));
+    const r = Math.min(12, Math.floor((H - 2) / 2));
+    if (bulgePx < 0.3 || !Number.isFinite(pointerRelY)) {
+      return `M ${x0 + r} 1 L ${rightX - r} 1 Q ${rightX} 1 ${rightX} ${1 + r} L ${rightX} ${H - 1 - r} Q ${rightX} ${H - 1} ${rightX - r} ${H - 1} L ${x0 + r} ${H - 1} Q ${x0} ${H - 1} ${x0} ${H - 1 - r} L ${x0} ${1 + r} Q ${x0} 1 ${x0 + r} 1 Z`;
+    }
+    const cy = Math.min(Math.max(pointerRelY, 1 + r + 8), H - 1 - r - 8);
+    const halfSpan = 66;
+    const yBot = Math.min(H - 1 - r, cy + halfSpan);
+    const yTop = Math.max(1 + r, cy - halfSpan);
+    const xPeak = Math.max(2, x0 - bulgePx);
+    const cBot = (yBot - cy) * 0.48;
+    const cTop = (cy - yTop) * 0.48;
+    return [
+      `M ${x0 + r} 1`,
+      `L ${rightX - r} 1`,
+      `Q ${rightX} 1 ${rightX} ${1 + r}`,
+      `L ${rightX} ${H - 1 - r}`,
+      `Q ${rightX} ${H - 1} ${rightX - r} ${H - 1}`,
+      `L ${x0 + r} ${H - 1}`,
+      `Q ${x0} ${H - 1} ${x0} ${H - 1 - r}`,
+      `L ${x0} ${yBot.toFixed(1)}`,
+      `C ${x0.toFixed(1)} ${(yBot - cBot).toFixed(1)} ${xPeak.toFixed(1)} ${(cy + cBot).toFixed(1)} ${xPeak.toFixed(1)} ${cy.toFixed(1)}`,
+      `C ${xPeak.toFixed(1)} ${(cy - cTop).toFixed(1)} ${x0.toFixed(1)} ${(yTop + cTop).toFixed(1)} ${x0.toFixed(1)} ${yTop.toFixed(1)}`,
+      `L ${x0} ${1 + r}`,
+      `Q ${x0} 1 ${x0 + r} 1 Z`,
+    ].join(' ');
+  }
+
+  function getRailHeightPx() {
+    const fallbackH = railTickElements.length * 20 + 20;
+    const h = Number(railRoot?.offsetHeight) || Number(railRoot?.getBoundingClientRect?.()?.height) || fallbackH;
+    return Math.max(40, Math.round(h));
+  }
+
+  function renderRailBg(bulgeRatio = bgBulgeCur, pointerRelY = bgCyCur) {
+    if (!railBgSvg || !railBgPath) return;
+    const H = getRailHeightPx();
+    const baseW = getRailTheme() === 'glass' ? 24 : 28;
+    const d = buildRailBgPathD(H, baseW, bulgeRatio, pointerRelY);
+    railBgSvg.setAttribute?.('viewBox', `0 0 64 ${H}`);
+    railBgSvg.setAttribute?.('width', '64');
+    railBgSvg.setAttribute?.('height', String(H));
+    railBgPath.setAttribute?.('d', d);
+  }
+
+  function cancelRailBgAnim() {
+    if (bgRafId !== null) {
+      try {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(bgRafId);
+      } catch {}
+      bgRafId = null;
+    }
+  }
+
+  function scheduleRailBgAnim(immediate = false) {
+    if (!railBgSvg || !railBgPath) return;
+    if (immediate || typeof requestAnimationFrame !== 'function') {
+      cancelRailBgAnim();
+      bgBulgeCur = bgBulgeTarget;
+      if (Number.isFinite(bgCyTarget)) bgCyCur = bgCyTarget;
+      renderRailBg(bgBulgeCur, bgCyCur);
+      return;
+    }
+    if (bgRafId !== null) return;
+    const step = () => {
+      bgRafId = null;
+      if (!railBgSvg || !railBgPath) return;
+      const diffBulge = bgBulgeTarget - bgBulgeCur;
+      const hasCyTarget = Number.isFinite(bgCyTarget);
+      if (!Number.isFinite(bgCyCur) && hasCyTarget) bgCyCur = bgCyTarget;
+      const diffCy = hasCyTarget && Number.isFinite(bgCyCur) ? bgCyTarget - bgCyCur : 0;
+      if (Math.abs(diffBulge) < 0.01 && Math.abs(diffCy) < 0.2) {
+        bgBulgeCur = bgBulgeTarget;
+        if (hasCyTarget) bgCyCur = bgCyTarget;
+        renderRailBg(bgBulgeCur, bgCyCur);
+        return;
+      }
+      bgBulgeCur += diffBulge * 0.28;
+      if (hasCyTarget && Number.isFinite(bgCyCur)) {
+        bgCyCur += diffCy * 0.38;
+      }
+      renderRailBg(bgBulgeCur, bgCyCur);
+      bgRafId = requestAnimationFrame(step);
+    };
+    bgRafId = requestAnimationFrame(step);
+  }
+
+  function resetRailDockWave(immediate = false) {
+    railRoot?.classList?.remove?.('is-dock-active');
+    for (let i = 0; i < railTickElements.length; i += 1) {
+      const tick = railTickElements[i];
+      if (!tick) continue;
+      if (tick.style) tick.style.transform = '';
+      tick.classList?.remove?.('is-dock-peak');
+    }
+    activeDockPeakIdx = -1;
+    bgBulgeTarget = 0;
+    const noRafOrLayout = immediate || typeof requestAnimationFrame !== 'function' || !(Number(railRoot?.offsetHeight) > 0);
+    scheduleRailBgAnim(noRafOrLayout);
+  }
+
+  function updateRailDockWave(clientY) {
+    if (!railTicksEl || !railTickElements.length || !Number.isFinite(clientY)) {
+      resetRailDockWave();
+      return;
+    }
+    const wasDormant = bgBulgeCur < 0.05;
+    railRoot?.classList?.add?.('is-dock-active');
+    const ticksRect = railTicksEl.getBoundingClientRect?.();
+    const hasTicksBox = Boolean(ticksRect && ticksRect.height > 0);
+    const localY = hasTicksBox
+      ? clientY - ticksRect.top + (Number(railTicksEl.scrollTop) || 0)
+      : clientY - (ticksRect?.top || 0);
+    const RADIUS = 54;
+    if (!railBaseMetrics) {
+      const t0 = railTickElements[0];
+      const t1 = railTickElements[1];
+      if (t0 && Number(t0.offsetHeight) > 0 && !t0.style?.transform) {
+        const h0 = Number(t0.offsetHeight);
+        const top0 = Number(t0.offsetTop) || 0;
+        const step = t1 && Number(t1.offsetTop) > top0 ? Number(t1.offsetTop) - top0 : h0 + 5;
+        railBaseMetrics = { firstCenter: top0 + h0 / 2, step };
+      }
+    }
+    let peakIdx = -1;
+    let peakBaseY = null;
+    let bestW = -1;
+
+    for (let i = 0; i < railTickElements.length; i += 1) {
+      const tick = railTickElements[i];
+      if (!tick) continue;
+      const baseY = railBaseMetrics ? railBaseMetrics.firstCenter + i * railBaseMetrics.step : i * 20 + 7.5;
+      const d = Math.abs(localY - baseY);
+      if (d < RADIUS) {
+        const w = 0.5 * (1 + Math.cos((Math.PI * d) / RADIUS));
+        const scale = 1 + 0.42 * w;
+        const popX = -2 * w;
+        const norm = (baseY - localY) / RADIUS;
+        const pushY = 5.0 * Math.sin(Math.PI * norm);
+        if (tick.style) {
+          tick.style.transform =
+            'translate3d(' + popX.toFixed(1) + 'px, ' + pushY.toFixed(1) + 'px, 0) scale(' + scale.toFixed(3) + ')';
+        }
+        if (w >= 0.65 && w > bestW) {
+          bestW = w;
+          peakIdx = i;
+          peakBaseY = baseY;
+        }
+      } else if (tick.style) {
+        tick.style.transform = '';
+      }
+    }
+
+    for (let i = 0; i < railTickElements.length; i += 1) {
+      railTickElements[i]?.classList?.toggle?.('is-dock-peak', i === peakIdx);
+    }
+
+    const railRect = railRoot?.getBoundingClientRect?.();
+    const hasRailBox = Boolean(railRect && railRect.height > 0);
+    const relY = hasRailBox
+      ? clientY - railRect.top
+      : hasTicksBox
+        ? clientY - ticksRect.top + 8
+        : Math.round(getRailHeightPx() / 2);
+
+    bgBulgeTarget = 1;
+    bgCyTarget = relY;
+    const noRafOrLayout = typeof requestAnimationFrame !== 'function' || !(Number(railRoot?.offsetHeight) > 0);
+    if (wasDormant || noRafOrLayout) {
+      cancelRailBgAnim();
+      bgBulgeCur = 1;
+      bgCyCur = relY;
+      renderRailBg(1, relY);
+    } else {
+      scheduleRailBgAnim(false);
+    }
+
+    const isHidden = Boolean(railRoot?.classList?.contains?.('is-hidden')) || !enabled;
+    if (peakIdx >= 0 && userNodes[peakIdx] && !isHidden) {
+      const baseScreenY =
+        hasTicksBox && peakBaseY !== null
+          ? ticksRect.top + peakBaseY - (Number(railTicksEl.scrollTop) || 0)
+          : null;
+      if (
+        peakIdx !== activeDockPeakIdx ||
+        !previewEl?.classList?.contains?.('is-visible') ||
+        hoveredNodeId !== userNodes[peakIdx].id
+      ) {
+        showPreview(userNodes[peakIdx], railTickElements[peakIdx], baseScreenY);
+      }
+    }
+    activeDockPeakIdx = peakIdx;
+  }
+
   function syncLayout() {
     clearHistoryIfConversationChanged();
     mountFooterTrigger();
@@ -3129,14 +4246,19 @@ export function createDesktopNavigatorController({
       cancelRailHide();
       isPointerOverRail = false;
       isPointerInEdge = false;
+      lastRailPointerY = null;
+      resetRailDockWave();
       setRailRevealed(false);
       previewEl?.classList?.remove?.('is-visible');
       hoveredNodeId = null;
     }
   }
 
-  function showPreview(item, tickEl) {
+  function showPreview(item, tickEl, baseScreenY = null, forceRefresh = false) {
     if (!previewEl || !item) return;
+    if (!forceRefresh && hoveredNodeId === item.id && previewEl?.classList?.contains?.('is-visible')) {
+      return;
+    }
     hoveredNodeId = item.id;
     const convId = resolveConversationId();
     const starred = starStore.isStarred(convId, item.id);
@@ -3153,6 +4275,14 @@ export function createDesktopNavigatorController({
       starSpan.className = 'nav-preview-star';
       starSpan.textContent = `★ ${t.starredBadge}`;
       head.appendChild(starSpan);
+    } else {
+      const hintSpan = document.createElement('span');
+      hintSpan.className = 'nav-preview-star-hint';
+      hintSpan.style.fontSize = '10px';
+      hintSpan.style.opacity = '0.65';
+      hintSpan.style.fontWeight = '500';
+      hintSpan.textContent = t.previewStarHint;
+      head.appendChild(hintSpan);
     }
     previewEl.appendChild(head);
 
@@ -3185,10 +4315,14 @@ export function createDesktopNavigatorController({
       previewEl.appendChild(meta);
     }
 
-    if (tickEl && typeof tickEl.getBoundingClientRect === 'function') {
+    const vh = Number(window.innerHeight) || 800;
+    let targetTop = Number.isFinite(baseScreenY) ? baseScreenY : null;
+    if (targetTop === null && !(forceRefresh && previewEl.style?.top) && tickEl && typeof tickEl.getBoundingClientRect === 'function') {
       const rect = tickEl.getBoundingClientRect();
-      const vh = Number(window.innerHeight) || 800;
-      const clampedTop = Math.min(Math.max(58, rect.top + rect.height / 2), vh - 64);
+      targetTop = rect.top + rect.height / 2;
+    }
+    if (targetTop !== null) {
+      const clampedTop = Math.min(Math.max(58, targetTop), vh - 64);
       previewEl.style.top = `${Math.round(clampedTop)}px`;
     }
     previewEl.classList?.add?.('is-visible');
@@ -3208,6 +4342,15 @@ export function createDesktopNavigatorController({
 
   function renderRail() {
     if (!railTicksEl) return;
+    const convId = resolveConversationId();
+    const stars = starStore.getStars(convId);
+    const nextKey = `${convId}|${lang}|${userNodes.map((n) => `${n.id}:${n.userIndex || 0}:${stars.has(n.id) ? 1 : 0}:${n.inDom === false || n.beforeCompact ? 1 : 0}`).join(',')}`;
+    if (nextKey === lastRailRenderKey && railTickElements.length === userNodes.length) {
+      updateActiveTickVisual();
+      return;
+    }
+    lastRailRenderKey = nextKey;
+    railBaseMetrics = null;
     if (longPressTimer) {
       clearTimeout(longPressTimer);
       longPressTimer = null;
@@ -3216,8 +4359,6 @@ export function createDesktopNavigatorController({
     if (hoveredNodeId && !userNodes.some((n) => n.id === hoveredNodeId)) {
       hidePreview();
     }
-    const convId = resolveConversationId();
-    const stars = starStore.getStars(convId);
     railTicksEl.textContent = '';
     railTickElements = [];
 
@@ -3231,13 +4372,26 @@ export function createDesktopNavigatorController({
       if (item.inDom === false || item.beforeCompact) tick.classList?.add?.('is-archived');
       tick.setAttribute('aria-label', `#${item.userIndex}`);
 
+      const num = document.createElement('span');
+      num.className = 'nav-tick-num';
+      num.textContent = String(item.userIndex || i + 1).padStart(2, '0');
+      tick.appendChild(num);
+
       const bar = document.createElement('span');
       bar.className = 'nav-tick-bar';
       tick.appendChild(bar);
 
-      tick.addEventListener('mouseenter', () => showPreview(item, tick));
-      tick.addEventListener('mouseleave', () => {
-        if (hoveredNodeId === item.id) hidePreview();
+      tick.addEventListener('mouseenter', (e) => {
+        if (lastRailPointerY !== null) return;
+        if (Number.isFinite(e?.clientY)) {
+          lastRailPointerY = e.clientY;
+          updateRailDockWave(e.clientY);
+          if (hoveredNodeId !== item.id) {
+            showPreview(item, tick);
+          }
+        } else {
+          showPreview(item, tick);
+        }
       });
 
       const cancelLongPress = () => {
@@ -3259,7 +4413,7 @@ export function createDesktopNavigatorController({
           const nowStarred = starStore.toggleStar(pressConvId, item.id);
           tick.classList?.toggle?.('is-starred', nowStarred);
           showToast(nowStarred ? getTextLabels().toastStarred : getTextLabels().toastUnstarred);
-          if (hoveredNodeId === item.id) showPreview(item, tick);
+          if (hoveredNodeId === item.id) showPreview(item, tick, null, true);
         }, LONG_PRESS_MS);
       });
       tick.addEventListener('pointerup', cancelLongPress);
@@ -3288,7 +4442,7 @@ export function createDesktopNavigatorController({
         const nowStarred = starStore.toggleStar(resolveConversationId(), item.id);
         tick.classList?.toggle?.('is-starred', nowStarred);
         showToast(nowStarred ? getTextLabels().toastStarred : getTextLabels().toastUnstarred);
-        if (hoveredNodeId === item.id) showPreview(item, tick);
+        if (hoveredNodeId === item.id) showPreview(item, tick, null, true);
       });
 
       railTicksEl.appendChild(tick);
@@ -3296,6 +4450,11 @@ export function createDesktopNavigatorController({
     }
 
     syncLayout();
+    if (isPointerOverRail && lastRailPointerY !== null) {
+      updateRailDockWave(lastRailPointerY);
+    } else {
+      resetRailDockWave(true);
+    }
   }
 
   function renderFilters() {
@@ -3424,14 +4583,43 @@ export function createDesktopNavigatorController({
       selectedIdx = Math.max(0, maxRender - 1);
     }
 
+    const nextFilterKey = `${convId}|${activeTab}|${searchQuery}|${activeFilter}|${onlyStarred ? 1 : 0}`;
+    const itemFingerprints = [];
+    for (let i = 0; i < maxRender; i += 1) {
+      const it = visibleResults[i];
+      const id = String(it?.id || '');
+      itemFingerprints.push(
+        `${id}:${stars.has(id) ? 1 : 0}:${Number(it?.matchCount) || 0}:${String(it?.text || '').length}`
+      );
+    }
+    const nextModalKey = `${nextFilterKey}|${lang}|${maxRender}|${visibleResults.length}|${locatingItemId || ''}|${expandedItemId || ''}|${annotatingItemId || ''}|${itemFingerprints.join(',')}`;
+
+    if (nextModalKey === lastModalRenderKey && resultsEl.children && resultsEl.children.length > 0) {
+      updateHistoryMeta();
+      updateSelectedCardVisual({ scrollIntoView: false });
+      return;
+    }
+
+    const preserveScroll = nextFilterKey === lastModalFilterKey;
+    const prevScrollTop = preserveScroll ? Number(resultsEl.scrollTop) || 0 : 0;
+    lastModalRenderKey = nextModalKey;
+    lastModalFilterKey = nextFilterKey;
+
     updateHistoryMeta();
     resultsEl.textContent = '';
 
     if (visibleResults.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'nav-empty';
-      empty.textContent = activeTab === 'history' ? t.emptyHistory : t.emptyCurrent;
+      if (activeTab === 'history') {
+        empty.textContent = t.emptyHistory;
+      } else if (onlyStarred) {
+        empty.textContent = t.emptyStarred;
+      } else {
+        empty.textContent = t.emptyCurrent;
+      }
       resultsEl.appendChild(empty);
+      resultsEl.scrollTop = prevScrollTop;
       return;
     }
 
@@ -3442,10 +4630,23 @@ export function createDesktopNavigatorController({
       const card = document.createElement('div');
       card.className = `nav-item${i === selectedIdx ? ' is-selected' : ''}`;
       card.setAttribute('data-nav-idx', String(i));
-      card.addEventListener('mouseenter', () => {
+      card.addEventListener('mouseenter', (e) => {
+        if (Date.now() - lastModalScrollAt < 140) return;
+        const hasCoords = Number.isFinite(e?.clientX) && Number.isFinite(e?.clientY);
+        if (hasCoords) {
+          if (
+            lastModalPointerX !== null &&
+            lastModalPointerY !== null &&
+            Math.hypot(e.clientX - lastModalPointerX, e.clientY - lastModalPointerY) < 1.5
+          ) {
+            return;
+          }
+          lastModalPointerX = e.clientX;
+          lastModalPointerY = e.clientY;
+        }
         if (selectedIdx === i) return;
         selectedIdx = i;
-        updateSelectedCardVisual();
+        updateSelectedCardVisual({ scrollIntoView: false });
       });
 
       const top = document.createElement('div');
@@ -3538,6 +4739,26 @@ export function createDesktopNavigatorController({
 
       actions.appendChild(primaryBtn);
       actions.appendChild(annotBtn);
+
+      if (activeTab === 'current') {
+        const isStarred = stars.has(item.id);
+        const starBtn = document.createElement('button');
+        starBtn.type = 'button';
+        starBtn.className = 'nav-act-btn nav-star-btn' + (isStarred ? ' is-starred' : '');
+        starBtn.setAttribute('data-nav-star', '1');
+        starBtn.setAttribute('aria-pressed', isStarred ? 'true' : 'false');
+        starBtn.setAttribute('title', isStarred ? t.unstarTip : t.starTip);
+        starBtn.textContent = isStarred ? t.actionStarred : t.actionStar;
+        starBtn.addEventListener('click', (e) => {
+          e.stopPropagation?.();
+          const nowStarred = starStore.toggleStar(convId, item.id);
+          lastRailRenderKey = '';
+          renderRail();
+          showToast(nowStarred ? t.toastStarred : t.toastUnstarred, true);
+          renderModalResults();
+        });
+        actions.appendChild(starBtn);
+      }
 
       top.appendChild(meta);
       top.appendChild(actions);
@@ -3708,9 +4929,10 @@ export function createDesktopNavigatorController({
       });
       resultsEl.appendChild(moreBtn);
     }
+    resultsEl.scrollTop = prevScrollTop;
   }
 
-  function updateSelectedCardVisual() {
+  function updateSelectedCardVisual({ scrollIntoView = false } = {}) {
     if (!resultsEl || !resultsEl.children) return;
     const children = resultsEl.children;
     let cardIdx = 0;
@@ -3720,7 +4942,7 @@ export function createDesktopNavigatorController({
       const active = cardIdx === selectedIdx;
       cardIdx += 1;
       child.classList?.toggle?.('is-selected', active);
-      if (active) {
+      if (active && scrollIntoView === true) {
         child.scrollIntoView?.({ block: 'nearest' });
       }
     }
@@ -3747,13 +4969,13 @@ export function createDesktopNavigatorController({
       e.preventDefault?.();
       if (maxRender > 0) {
         selectedIdx = Math.min(maxRender - 1, selectedIdx + 1);
-        updateSelectedCardVisual();
+        updateSelectedCardVisual({ scrollIntoView: true });
       }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault?.();
       if (maxRender > 0) {
         selectedIdx = Math.max(0, Math.min(selectedIdx, maxRender - 1) - 1);
-        updateSelectedCardVisual();
+        updateSelectedCardVisual({ scrollIntoView: true });
       }
     } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault?.();
@@ -3945,6 +5167,9 @@ export function createDesktopNavigatorController({
     locatingItemId = null;
     selectedIdx = 0;
     renderedLimit = PAGE_SIZE;
+    lastModalScrollAt = 0;
+    lastModalPointerX = null;
+    lastModalPointerY = null;
     tabCurrentBtn?.classList?.toggle?.('is-active', activeTab === 'current');
     tabHistoryBtn?.classList?.toggle?.('is-active', activeTab === 'history');
     updateHistoryMeta();
@@ -3964,6 +5189,11 @@ export function createDesktopNavigatorController({
     annotatingDraft = '';
     expandedItemId = null;
     recordingShortcut = false;
+    lastModalScrollAt = 0;
+    lastModalPointerX = null;
+    lastModalPointerY = null;
+    lastModalRenderKey = '';
+    lastModalFilterKey = '';
     cancelPendingScrollSteps();
     updateShortcutButtonText();
     modalRoot?.classList?.remove?.('is-open');
@@ -4134,12 +5364,19 @@ export function createDesktopNavigatorController({
       triggerBtn.style.display = enabled ? 'inline-flex' : 'none';
     }
     syncLayout();
+    if (isPointerOverRail && lastRailPointerY !== null) {
+      updateRailDockWave(lastRailPointerY);
+    } else {
+      resetRailDockWave(true);
+    }
   }
 
   function setLang(nextLang) {
     const normalized = nextLang === 'en' ? 'en' : 'zh';
     if (normalized === lang) return;
     lang = normalized;
+    lastRailRenderKey = '';
+    railBaseMetrics = null;
     updateLocalizedStaticTexts();
     renderFilters();
     if (modalOpen) renderModalResults();
@@ -4182,6 +5419,7 @@ export function createDesktopNavigatorController({
       longPressTimer = null;
     }
     cancelRailHide();
+    cancelRailBgAnim();
     cancelPendingScrollSteps();
     clearKeywordHighlights();
     clearFlash();
@@ -4191,10 +5429,36 @@ export function createDesktopNavigatorController({
       window.removeEventListener?.('resize', onViewportResize);
       document.removeEventListener?.('keydown', onGlobalKeyDown, true);
       document.removeEventListener?.('mousemove', onGlobalMouseMove, true);
+      if (railTicksEl && railTicksScrollHandler) {
+        railTicksEl.removeEventListener?.('scroll', railTicksScrollHandler);
+      }
+      if (railRoot && railRootMouseMoveHandler) {
+        railRoot.removeEventListener?.('mousemove', railRootMouseMoveHandler);
+      }
+      if (resultsEl && resultsScrollHandler) {
+        resultsEl.removeEventListener?.('scroll', resultsScrollHandler);
+      }
     } catch {}
+    railTicksScrollHandler = null;
+    railRootMouseMoveHandler = null;
+    resultsScrollHandler = null;
+    lastModalScrollAt = 0;
+    lastModalPointerX = null;
+    lastModalPointerY = null;
+    lastModalRenderKey = '';
+    lastModalFilterKey = '';
+    lastRailPointerY = null;
+    lastRailRenderKey = '';
+    railBaseMetrics = null;
+    activeDockPeakIdx = -1;
+    bgBulgeCur = 0;
+    bgBulgeTarget = 0;
+    bgCyCur = null;
+    bgCyTarget = null;
 
     try {
       document.documentElement?.removeAttribute?.(DARK_ROOT_ATTR);
+      document.documentElement?.removeAttribute?.(THEME_ROOT_ATTR);
       railHost?.remove?.();
       modalHost?.remove?.();
       triggerBtn?.remove?.();
@@ -4213,11 +5477,16 @@ export function createDesktopNavigatorController({
     railHost = null;
     railShadow = null;
     railRoot = null;
+    railBgSvg = null;
+    railBgPath = null;
     railSearchBtn = null;
     railTicksEl = null;
+    railDividerEl = null;
+    railBottomBtn = null;
     previewEl = null;
     toastEl = null;
     triggerBtn = null;
+    triggerLabelEl = null;
     triggerFooter = null;
     hlLayerEl = null;
     modalHost = null;
@@ -4245,6 +5514,7 @@ export function createDesktopNavigatorController({
     start,
     setEnabled,
     setLang,
+    setUiTheme,
     syncTheme,
     syncLayout,
     onDomMutations,
@@ -4253,6 +5523,7 @@ export function createDesktopNavigatorController({
     updateProjectHistory,
     getHistoryRevision,
     getCurrentHistoryRevision,
+    getTriggerElement: () => (enabled && triggerBtn?.isConnected ? triggerBtn : null),
     cleanup,
   };
 }
