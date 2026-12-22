@@ -1,6 +1,5 @@
 import { createApiUsageCollector } from './telemetry-api-usage.mjs';
 import { createContextReader, isValidConversationId } from './telemetry-context.mjs';
-import { createProjectHistoryCollector } from './telemetry-project-history.mjs';
 import { createQuotaFetcher } from './telemetry-quota.mjs';
 
 function unavailableApiUsage(usingLocalApiKey = false) {
@@ -26,22 +25,15 @@ export function createDesktopTelemetryCollector(options = {}) {
     ...(options.apiUsage ?? {}),
   };
   const collectApiUsage = createApiUsageCollector(apiUsageOptions);
-  const collectProjectHistory = createProjectHistoryCollector({
-    ...(options.context?.conversationsDir ? { conversationsDir: options.context.conversationsDir } : {}),
-    ...(options.projectHistory ?? {}),
-  });
 
   return {
     async collect({
       conversationId,
       activeModelName,
       budgetUpdate = null,
-      historyRevision = '',
-      currentHistoryRevision = '',
-      includeProjectHistory = true,
     } = {}) {
       const id = isValidConversationId(conversationId) ? conversationId : null;
-      const [quota, { isGenerating, ...context }, projectHistory] = await Promise.all([
+      const [quota, { isGenerating, ...context }] = await Promise.all([
         Promise.resolve().then(() => fetchQuota({ activeModelName })).catch(() => ({
           status: 'unavailable',
           stale: false,
@@ -64,16 +56,6 @@ export function createDesktopTelemetryCollector(options = {}) {
           compactAdvice: { level: 'none', shouldNotify: false },
           isGenerating: false,
         })),
-        Promise.resolve().then(() => collectProjectHistory({
-          conversationId: id,
-          knownRevision: historyRevision,
-          currentKnownRevision: currentHistoryRevision,
-          enabled: includeProjectHistory,
-        })).catch(() => ({
-          status: 'unavailable', unchanged: false, revision: '', projectKey: null, projectLabel: '',
-          conversationCount: 0, itemCount: 0, items: [],
-          current: { status: 'unavailable', unchanged: false, revision: '', itemCount: 0, compactedCount: 0, items: [] },
-        })),
       ]);
       const apiUsage = await Promise.resolve()
         .then(() =>
@@ -84,7 +66,7 @@ export function createDesktopTelemetryCollector(options = {}) {
           })
         )
         .catch(() => unavailableApiUsage(Boolean(quota.usingLocalApiKey)));
-      return { version: 1, updatedAtMs: Date.now(), conversationId: id, isGenerating, context, quota, apiUsage, projectHistory };
+      return { version: 1, updatedAtMs: Date.now(), conversationId: id, isGenerating, context, quota, apiUsage };
     },
   };
 }

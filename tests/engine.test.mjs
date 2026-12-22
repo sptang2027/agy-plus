@@ -1064,7 +1064,7 @@ function createDockTestEnv() {
   };
 }
 
-test('底栏三微件排序 dockOrder、悬浮拖入多槽位磁吸、停靠脱扣与批注主题联动', () => {
+test('跨插件底栏三微件丝滑拖拽排序 dockOrder、外部 agent-finder 共存与 __agAnnotatorBridge 协作', () => {
   const { mainOverlay } = buildArtifacts();
   const env = createDockTestEnv();
   const { document, body, window: win } = env;
@@ -1074,8 +1074,14 @@ test('底栏三微件排序 dockOrder、悬浮拖入多槽位磁吸、停靠脱�
   footer._rect = { left: 200, top: 700, right: 820, bottom: 740, width: 620, height: 40 };
   const leftGroup = document.createElement('div');
   const rightGroup = document.createElement('div');
+  // 模拟外部已挂载的 agent-finder 触发按钮，确保双装时自动接入三微件丝滑拖拽且不被移除
+  const extFinderBtn = document.createElement('button');
+  extFinderBtn.setAttribute('data-ag-nav-trigger', '1');
+  extFinderBtn.setAttribute('data-agent-finder-ui', '1');
+  extFinderBtn._rect = { left: 500, top: 705, right: 550, bottom: 732, width: 50, height: 27 };
   const sendBtn = document.createElement('button');
   sendBtn._rect = { left: 760, top: 705, right: 800, bottom: 732, width: 40, height: 27 };
+  rightGroup.appendChild(extFinderBtn);
   rightGroup.appendChild(sendBtn);
   footer.appendChild(leftGroup);
   footer.appendChild(rightGroup);
@@ -1086,13 +1092,19 @@ test('底栏三微件排序 dockOrder、悬浮拖入多槽位磁吸、停靠脱�
 
   try {
     vm.runInNewContext(mainOverlay, env.sandbox);
-    const toggleBtn = rightGroup.children.find((el) => el.tagName === 'BUTTON' && el.getAttribute('data-ag-zh-ui') === '1' && !el.hasAttribute('data-ag-nav-trigger'));
-    const navEl = rightGroup.querySelector('[data-ag-nav-trigger="1"]');
+    const toggleBtn = rightGroup.children.find(
+      (el) => el.tagName === 'BUTTON' && el.getAttribute('data-ag-zh-ui') === '1' && !el.hasAttribute('data-ag-nav-trigger')
+    );
     const hudEl = rightGroup.querySelector('[data-ag-hud-host="1"]');
-    assert.ok(toggleBtn && navEl && hudEl, '三枚底栏微件应同时挂载在右侧按钮组');
+    assert.ok(toggleBtn && hudEl, '两枚 AGY Plus 底栏微件应同时挂载在右侧按钮组');
+    assert.equal(extFinderBtn.parentElement, rightGroup, '外部 agent-finder 按钮应完好保留');
+    assert.equal(extFinderBtn.__agDockDragBound, true, '外部 agent-finder 按钮应自动绑定横向拖拽');
+    assert.equal(win.__agNavigatorSetEnabled, undefined, '已移除内置 __agNavigatorSetEnabled');
+    assert.equal(typeof win.__agAnnotatorBridge?.isPanelOpen, 'function', '应暴露 __agAnnotatorBridge.isPanelOpen');
+    assert.equal(typeof win.__agAnnotatorBridge?.addExternalNote, 'function', '应暴露 __agAnnotatorBridge.addExternalNote');
+    assert.equal(typeof win.__agAnnotatorBridge?.notifyDockChange, 'function', '应暴露 __agAnnotatorBridge.notifyDockChange');
+    assert.equal(win.__agAnnotatorBridge.getLang(), 'zh');
 
-    // 为各微件赋予真实横向槽位坐标
-    navEl._rect = { left: 500, top: 705, right: 550, bottom: 732, width: 50, height: 27 };
     toggleBtn._rect = () =>
       win.__agZhGetState().isCurrentlyDockedInDom
         ? { left: 556, top: 705, right: 627, bottom: 732, width: 71, height: 27 }
@@ -1107,33 +1119,55 @@ test('底栏三微件排序 dockOrder、悬浮拖入多槽位磁吸、停靠脱�
     hudEl._rect = { left: 633, top: 705, right: 713, bottom: 732, width: 80, height: 27 };
 
     assert.deepEqual(Array.from(win.__agZhGetState().dockOrder), ['nav', 'toggle', 'hud']);
-    assert.deepEqual(rightGroup.children, [navEl, toggleBtn, hudEl, sendBtn], '默认 DOM 顺序应为 nav → toggle → hud → sendBtn');
+    assert.deepEqual(rightGroup.children, [extFinderBtn, toggleBtn, hudEl, sendBtn], '默认 DOM 顺序应为 nav → toggle → hud → sendBtn');
 
-    // 1) 通过 __agZhSetDockOrder 重排并持久化
+    // 1) 通过 __agZhSetDockOrder 重排三微件并持久化
     win.__agZhSetDockOrder(['hud', 'toggle', 'nav']);
     assert.deepEqual(Array.from(win.__agZhGetState().dockOrder), ['hud', 'toggle', 'nav']);
     assert.equal(env.localStorage.getItem('agZhDockOrder'), '["hud","toggle","nav"]');
-    assert.deepEqual(rightGroup.children, [hudEl, toggleBtn, navEl, sendBtn]);
+    assert.deepEqual(rightGroup.children, [hudEl, toggleBtn, extFinderBtn, sendBtn]);
 
-    // 恢复默认顺序以便后续拖拽测试
+    // 恢复默认顺序
     win.__agZhSetDockOrder(['nav', 'toggle', 'hud']);
-    assert.deepEqual(rightGroup.children, [navEl, toggleBtn, hudEl, sendBtn]);
+    assert.deepEqual(rightGroup.children, [extFinderBtn, toggleBtn, hudEl, sendBtn]);
 
-    // 2) 停靠态纵向拉离超过 26px 可脱扣为自由悬浮
+    // 2) 外部 agent-finder 按钮慢速横向拖拽换位（>350ms 后松手刷新防误触并释放指针捕获）
+    const navCaptured = new Set();
+    let navCaptureCalls = 0;
+    let navReleaseCalls = 0;
+    extFinderBtn.setPointerCapture = (pid) => {
+      navCaptureCalls += 1;
+      navCaptured.add(pid);
+    };
+    extFinderBtn.hasPointerCapture = (pid) => navCaptured.has(pid);
+    extFinderBtn.releasePointerCapture = (pid) => {
+      navReleaseCalls += 1;
+      navCaptured.delete(pid);
+    };
+    extFinderBtn.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 11, clientX: 525, clientY: 718 });
+    win.dispatchEvent({ type: 'pointermove', pointerId: 11, clientX: 600, clientY: 718 });
+    assert.equal(navCaptureCalls, 1, '外部按钮横向拖拽时应安全捕获指针');
+    extFinderBtn.__agSuppressClickUntil = Date.now() - 100;
+    win.dispatchEvent({ type: 'pointerup', pointerId: 11, clientX: 600, clientY: 718 });
+    assert.equal(navReleaseCalls, 1, '外部按钮松手后应释放指针捕获');
+    assert.ok(extFinderBtn.__agSuppressClickUntil > Date.now(), '外部按钮慢速拖拽松手后应刷新防误触标记');
+
+    // 恢复默认顺序以便后续脱扣测试
+    win.__agZhSetDockOrder(['nav', 'toggle', 'hud']);
+
+    // 3) 停靠态纵向拉离超过 26px 可脱扣为自由悬浮
     toggleBtn.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientX: 590, clientY: 718 });
-    win.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 590, clientY: 680 }); // dy = -38 (|dy| > 26)
+    win.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 590, clientY: 680 });
     win.dispatchEvent({ type: 'pointerup', pointerId: 1, clientX: 590, clientY: 680 });
     assert.equal(win.__agZhGetState().toggleDocked, false, '纵向拉离超过 26px 应脱扣');
     assert.equal(win.__agZhGetState().isCurrentlyDockedInDom, false);
     assert.equal(toggleBtn.parentElement, body, '脱扣后应回到 body 悬浮');
 
-    // 3) 悬浮态将 toggleBtn 拖到 HUD 右侧槽位（716px 附近）并松手，应停靠到 HUD 右侧
+    // 4) 悬浮态将 toggleBtn 拖到 HUD 右侧槽位并松手
     toggleBtn.style.left = '900px';
     toggleBtn.style.top = '500px';
     toggleBtn.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 2, clientX: 935, clientY: 515 });
-    // 目标让 centerX ≈ 725（在 HUD 右侧 713 + 3 = 716 附近，且在 groupRight + 48 = 761 内）
     win.dispatchEvent({ type: 'pointermove', pointerId: 2, clientX: 725, clientY: 718 });
-    // 相邻微件应在悬停磁吸时自动让位
     assert.ok(hudEl.style.transform.includes('translate3d(-'), '悬停右侧槽位时相邻微件应向左让开空位');
     win.dispatchEvent({ type: 'pointerup', pointerId: 2, clientX: 725, clientY: 718 });
 
@@ -1144,102 +1178,55 @@ test('底栏三微件排序 dockOrder、悬浮拖入多槽位磁吸、停靠脱�
       dockedState.dockOrder.indexOf('toggle') > dockedState.dockOrder.indexOf('hud'),
       `dockOrder 中 toggle 应位于 hud 之后，实际为: ${JSON.stringify(dockedState.dockOrder)}`
     );
-    assert.equal(rightGroup.children[rightGroup.children.length - 2], toggleBtn, 'toggleBtn 应排在 sendBtn 之前、HUD 之后');
-
-    // 4) HUD 横向拖拽换位（永不脱扣，且设置防误触标记并关闭弹卡）
-    hudEl._rect = { left: 556, top: 705, right: 636, bottom: 732, width: 80, height: 27 };
-    toggleBtn._rect = () =>
-      win.__agZhGetState().isCurrentlyDockedInDom
-        ? { left: 642, top: 705, right: 713, bottom: 732, width: 71, height: 27 }
-        : {
-            left: parseFloat(toggleBtn.style.left) || 900,
-            top: parseFloat(toggleBtn.style.top) || 600,
-            right: (parseFloat(toggleBtn.style.left) || 900) + 71,
-            bottom: (parseFloat(toggleBtn.style.top) || 600) + 30,
-            width: 71,
-            height: 30,
-          };
-    hudEl.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 3, clientX: 596, clientY: 718 });
-    win.dispatchEvent({ type: 'pointermove', pointerId: 3, clientX: 470, clientY: 718 });
-    assert.ok(hudEl.__agSuppressClickUntil > Date.now(), 'HUD 横向拖拽时应设置防误触冷却');
-    win.dispatchEvent({ type: 'pointerup', pointerId: 3, clientX: 470, clientY: 718 });
-    assert.equal(win.__agZhGetState().dockOrder[0], 'hud', 'HUD 拖到最左侧后应成为第一项');
+    assert.equal(rightGroup.children[rightGroup.children.length - 2], toggleBtn);
 
     // 5) 批注主题联动验证
-    assert.equal(typeof win.__agAnnotatorSetUiTheme, 'function', '应导出 window.__agAnnotatorSetUiTheme');
+    assert.equal(typeof win.__agAnnotatorSetUiTheme, 'function');
     for (const themeId of ['apollo', 'mint', 'sky', 'glass']) {
       win.__agZhSetUiTheme(themeId);
       assert.equal(win.__agZhGetState().uiTheme, themeId);
+      assert.equal(win.__agAnnotatorBridge.getUiTheme(), themeId);
       assert.doesNotThrow(() => win.__agAnnotatorSetUiTheme(themeId));
       const annotAttr = document.documentElement.getAttribute('data-ag-annot-theme');
       if (annotAttr !== null) {
-        assert.equal(annotAttr, themeId, '批注主题属性应与全局主题同步');
+        assert.equal(annotAttr, themeId);
       }
     }
+
+    // 6) 外部按钮晚挂载或重建时，notifyDockChange 自动接入排序与拖拽
+    extFinderBtn.remove();
+    const lateFinderBtn = document.createElement('button');
+    lateFinderBtn.setAttribute('data-ag-nav-trigger', '1');
+    lateFinderBtn.setAttribute('data-agent-finder-ui', '1');
+    lateFinderBtn._rect = { left: 500, top: 705, right: 550, bottom: 732, width: 50, height: 27 };
+    rightGroup.insertBefore(lateFinderBtn, sendBtn);
+    assert.equal(Boolean(lateFinderBtn.__agDockDragBound), false);
+    win.__agAnnotatorBridge.notifyDockChange();
+    assert.equal(lateFinderBtn.__agDockDragBound, true, 'notifyDockChange 应为晚挂载按钮绑定横向拖拽');
+
+    // 7) 无外部按钮且 HUD 隐藏（visibleOthers 为空）时拖拽 toggleBtn 不抛 ReferenceError
+    lateFinderBtn.remove();
+    win.__agHudSetEnabled(false);
+    toggleBtn.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 3, clientX: 590, clientY: 718 });
+    win.dispatchEvent({ type: 'pointermove', pointerId: 3, clientX: 590, clientY: 680 });
+    win.dispatchEvent({ type: 'pointerup', pointerId: 3, clientX: 590, clientY: 680 });
+    toggleBtn.style.left = '900px';
+    toggleBtn.style.top = '500px';
+    assert.doesNotThrow(() => {
+      toggleBtn.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 4, clientX: 935, clientY: 515 });
+      win.dispatchEvent({ type: 'pointermove', pointerId: 4, clientX: 720, clientY: 718 });
+      win.dispatchEvent({ type: 'pointerup', pointerId: 4, clientX: 720, clientY: 718 });
+    });
+
+    // 重新挂回外部按钮，验证 cleanup 只解绑拖拽而不删除外部按钮节点
+    rightGroup.insertBefore(extFinderBtn, sendBtn);
+    win.__agAnnotatorBridge.notifyDockChange();
+    assert.equal(extFinderBtn.__agDockDragBound, true);
   } finally {
     win.__agZhCleanup?.();
     env.clearTimers();
   }
-});
-
-test('回归：慢速横向拖拽超过 350ms 后松手仍刷新 __agSuppressClickUntil 并安全捕获/释放指针', () => {
-  const { mainOverlay } = buildArtifacts();
-  const env = createDockTestEnv();
-  const { document, body, window: win } = env;
-
-  const footer = document.createElement('div');
-  footer.className = 'agy-composer-footer';
-  footer._rect = { left: 200, top: 700, right: 820, bottom: 740, width: 620, height: 40 };
-  const leftGroup = document.createElement('div');
-  const rightGroup = document.createElement('div');
-  const sendBtn = document.createElement('button');
-  sendBtn._rect = { left: 760, top: 705, right: 800, bottom: 732, width: 40, height: 27 };
-  rightGroup.appendChild(sendBtn);
-  footer.appendChild(leftGroup);
-  footer.appendChild(rightGroup);
-  body.appendChild(footer);
-  env.localStorage.setItem('agZhToggleDocked', '1');
-
-  try {
-    vm.runInNewContext(mainOverlay, env.sandbox);
-    const navEl = rightGroup.querySelector('[data-ag-nav-trigger="1"]');
-    const toggleBtn = rightGroup.children.find(
-      (el) => el.tagName === 'BUTTON' && el.getAttribute('data-ag-zh-ui') === '1' && !el.hasAttribute('data-ag-nav-trigger')
-    );
-    const hudEl = rightGroup.querySelector('[data-ag-hud-host="1"]');
-    assert.ok(navEl && toggleBtn && hudEl);
-
-    navEl._rect = { left: 500, top: 705, right: 550, bottom: 732, width: 50, height: 27 };
-    toggleBtn._rect = { left: 556, top: 705, right: 627, bottom: 732, width: 71, height: 27 };
-    hudEl._rect = { left: 633, top: 705, right: 713, bottom: 732, width: 80, height: 27 };
-
-    const capturedIds = new Set();
-    let setCaptureCalls = 0;
-    let releaseCaptureCalls = 0;
-    navEl.setPointerCapture = (pid) => {
-      setCaptureCalls += 1;
-      capturedIds.add(pid);
-    };
-    navEl.hasPointerCapture = (pid) => capturedIds.has(pid);
-    navEl.releasePointerCapture = (pid) => {
-      releaseCaptureCalls += 1;
-      capturedIds.delete(pid);
-    };
-
-    navEl.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 11, clientX: 525, clientY: 718 });
-    win.dispatchEvent({ type: 'pointermove', pointerId: 11, clientX: 600, clientY: 718 });
-    assert.equal(setCaptureCalls, 1, '横向拖拽进入移动态时应安全捕获指针');
-    assert.equal(capturedIds.has(11), true);
-
-    // 人为将 __agSuppressClickUntil 设为过期时间，模拟按住拖拽超过 350ms 后才松手
-    navEl.__agSuppressClickUntil = Date.now() - 100;
-    win.dispatchEvent({ type: 'pointerup', pointerId: 11, clientX: 600, clientY: 718 });
-
-    assert.equal(releaseCaptureCalls, 1, '松手结束拖拽时应释放指针捕获');
-    assert.equal(capturedIds.has(11), false);
-    assert.ok(navEl.__agSuppressClickUntil > Date.now(), '慢速拖拽松手后应刷新防误触时间戳 __agSuppressClickUntil');
-  } finally {
-    win.__agZhCleanup?.();
-    env.clearTimers();
-  }
+  assert.equal(win.__agAnnotatorBridge, undefined, 'cleanup 后应移除 __agAnnotatorBridge');
+  assert.equal(extFinderBtn.__agDockDragBound, false, 'cleanup 应解绑外部按钮拖拽标记');
+  assert.equal(extFinderBtn.parentElement, rightGroup, 'cleanup 绝不得删除外部 agent-finder 按钮');
 });

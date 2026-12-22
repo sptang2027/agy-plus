@@ -174,10 +174,6 @@
 
   /* __ANNOTATOR_BODY__ */
 
-  /* __NAVIGATOR_CORE_BODY__ */
-
-  /* __NAVIGATOR_BODY__ */
-
   // 外部自定义词表（优先级最高）：[[enLower, target], ...]，target === '' 表示保留英文
   const customMap = new Map();
   if (Array.isArray(window.__agZhCustom)) {
@@ -210,7 +206,6 @@
     keepEnLabels: 'agZhKeepEnLabels',
     hudVisible: 'agZhHudVisible',
     annotatorEnabled: 'agZhAnnotatorEnabled',
-    navigatorEnabled: 'agZhNavigatorEnabled',
     docked: 'agZhToggleDocked',
     dockOrder: 'agZhDockOrder',
     uiTheme: 'agZhUiThemeV1',
@@ -280,7 +275,6 @@
   let keepEnglishLabels = loadPref(STORAGE_KEYS.keepEnLabels) === '1';
   let hudVisible = loadPref(STORAGE_KEYS.hudVisible) !== '0';
   let annotatorEnabled = loadPref(STORAGE_KEYS.annotatorEnabled) !== '0';
-  let navigatorEnabled = loadPref(STORAGE_KEYS.navigatorEnabled) !== '0';
   let toggleDocked = loadPref(STORAGE_KEYS.docked) === '1';
   let dockOrder = normalizeDockOrder(loadPref(STORAGE_KEYS.dockOrder));
   let uiTheme = normalizeUiTheme(loadPref(STORAGE_KEYS.uiTheme));
@@ -801,7 +795,6 @@
     if (persist) savePref(STORAGE_KEYS.lang, normalized);
     desktopHud?.setLang(currentLang);
     desktopAnnotator?.setLang(currentLang);
-    desktopNavigator?.setLang(currentLang);
     applyLanguageState();
   }
 
@@ -844,11 +837,23 @@
     return out;
   }
 
+  function findExternalNavTrigger(container = null) {
+    try {
+      const root = container && typeof container.querySelector === 'function' ? container : document;
+      const el = root?.querySelector?.('[data-ag-nav-trigger="1"]') || null;
+      if (!el || el.isConnected === false) return null;
+      if (el.style?.display === 'none') return null;
+      return el;
+    } catch {
+      return null;
+    }
+  }
+
   function resolveDockContainer() {
     const hudHost = hudVisible ? desktopHud?.getHostElement?.() || null : null;
     if (hudHost?.parentElement) return hudHost.parentElement;
-    const navTrigger = navigatorEnabled ? desktopNavigator?.getTriggerElement?.() || null : null;
-    if (navTrigger?.parentElement) return navTrigger.parentElement;
+    const extNav = findExternalNavTrigger();
+    if (extNav?.parentElement) return extNav.parentElement;
     if (typeof document.querySelectorAll !== 'function') return null;
     const NON_MAIN_COMPOSER_SELECTOR =
       '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
@@ -932,6 +937,8 @@
     const kids = getElementChildren(container);
     for (const child of kids) {
       if (child.hasAttribute?.('data-ag-zh-ui')) continue;
+      if (child.hasAttribute?.('data-agent-finder-ui')) continue;
+      if (child.hasAttribute?.('data-ag-nav-trigger')) continue;
       if (agyEls.includes(child)) continue;
       return child;
     }
@@ -940,7 +947,7 @@
 
   function buildDockSlots(container, excludeId) {
     if (!container) return null;
-    const navEl = navigatorEnabled ? desktopNavigator?.getTriggerElement?.() || null : null;
+    const navEl = findExternalNavTrigger(container);
     const hudEl = hudVisible ? desktopHud?.getHostElement?.() || null : null;
     const widgetMap = {
       nav: navEl && navEl.parentElement === container ? navEl : null,
@@ -1372,7 +1379,7 @@
     }
     if (!container) return;
 
-    const navEl = navigatorEnabled ? desktopNavigator?.getTriggerElement?.() || null : null;
+    const navEl = findExternalNavTrigger(container);
     const hudEl = hudVisible ? desktopHud?.getHostElement?.() || null : null;
     const dockedMap = {
       nav: navEl && navEl.parentElement === container ? navEl : null,
@@ -1422,14 +1429,6 @@
     updateToggleVisual();
   }
 
-  function setNavigatorEnabled(enabled, persist = true) {
-    navigatorEnabled = Boolean(enabled);
-    if (persist) savePref(STORAGE_KEYS.navigatorEnabled, navigatorEnabled ? '1' : '0');
-    desktopNavigator?.setEnabled(navigatorEnabled);
-    syncDockOrder(false);
-    updateToggleVisual();
-  }
-
   function setToggleDocked(next, persist = true, animate = true) {
     toggleDocked = Boolean(next);
     if (persist) savePref(STORAGE_KEYS.docked, toggleDocked ? '1' : '0');
@@ -1448,7 +1447,6 @@
     if (persist) savePref(STORAGE_KEYS.uiTheme, uiTheme);
     desktopHud?.setUiTheme?.(uiTheme);
     desktopAnnotator?.setUiTheme?.(uiTheme);
-    desktopNavigator?.setUiTheme?.(uiTheme);
     updateToggleVisual();
   }
 
@@ -1461,7 +1459,6 @@
     keepEnglishLabels,
     hudVisible,
     annotatorEnabled,
-    navigatorEnabled,
     toggleDocked,
     dockOrder: [...dockOrder],
     uiTheme,
@@ -1481,13 +1478,10 @@
   let hudSwitchKnobEl = null;
   let annotSwitchTrackEl = null;
   let annotSwitchKnobEl = null;
-  let navSwitchTrackEl = null;
-  let navSwitchKnobEl = null;
   let glassFilterSvg = null;
   let dockSlotIndicator = null;
   let desktopHud = null;
   let desktopAnnotator = null;
-  let desktopNavigator = null;
   let removeUiListeners = [];
   let removeDockDragListeners = [];
 
@@ -1939,11 +1933,6 @@
         annotSwitchKnobEl.style.transform = annotatorEnabled ? 'translateX(12px)' : 'translateX(0px)';
       }
 
-      if (navSwitchTrackEl && navSwitchKnobEl) {
-        navSwitchTrackEl.style.background = navigatorEnabled ? theme.switchOn : theme.switchOff;
-        navSwitchKnobEl.style.transform = navigatorEnabled ? 'translateX(12px)' : 'translateX(0px)';
-      }
-
       const themeBadge = menuEl.querySelector('[data-ag-opt="ui-theme-label"]');
       if (themeBadge) {
         themeBadge.textContent = `${UI_THEME_LABELS[uiTheme] || UI_THEME_LABELS.mix} ↻`;
@@ -2351,66 +2340,6 @@
       setAnnotatorEnabled(!annotatorEnabled);
     });
 
-    // 原生 iOS Switch 开关行（「启用对话定位与搜索」）
-    const navRow = document.createElement('button');
-    navRow.type = 'button';
-    navRow.setAttribute('data-ag-zh-ui', '1');
-    navRow.setAttribute('data-ag-menu-row', '1');
-    Object.assign(navRow.style, {
-      width: '100%',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: '8px',
-      padding: '7px 10px',
-      border: 'none',
-      borderRadius: '9px',
-      background: 'transparent',
-      cursor: 'pointer',
-      fontSize: '12.5px',
-      fontWeight: '450',
-      userSelect: 'none',
-      transition: 'background 0.14s ease',
-    });
-    const navText = document.createElement('span');
-    navText.textContent = '启用对话定位与搜索';
-
-    const navSwitchTrack = document.createElement('span');
-    navSwitchTrack.setAttribute('data-ag-zh-ui', '1');
-    Object.assign(navSwitchTrack.style, {
-      width: '28px',
-      height: '16px',
-      borderRadius: '9999px',
-      padding: '2px',
-      boxSizing: 'border-box',
-      display: 'inline-flex',
-      alignItems: 'center',
-      flexShrink: '0',
-      transition: 'background 0.24s cubic-bezier(0.32, 0.72, 0, 1)',
-    });
-    const navSwitchKnob = document.createElement('span');
-    navSwitchKnob.setAttribute('data-ag-zh-ui', '1');
-    Object.assign(navSwitchKnob.style, {
-      width: '12px',
-      height: '12px',
-      borderRadius: '9999px',
-      background: '#FFFFFF',
-      boxShadow: '0 1px 2.5px rgba(0, 0, 0, 0.22)',
-      transition: 'transform 0.28s cubic-bezier(0.32, 0.72, 0, 1)',
-    });
-    navSwitchTrack.appendChild(navSwitchKnob);
-    navRow.appendChild(navText);
-    navRow.appendChild(navSwitchTrack);
-    navRow.addEventListener('mouseenter', () => {
-      navRow.style.background = menu.__agHoverBg || 'rgba(15, 23, 42, 0.055)';
-    });
-    navRow.addEventListener('mouseleave', () => {
-      navRow.style.background = 'transparent';
-    });
-    navRow.addEventListener('click', () => {
-      setNavigatorEnabled(!navigatorEnabled);
-    });
-
     const themeRow = document.createElement('button');
     themeRow.type = 'button';
     themeRow.setAttribute('data-ag-zh-ui', '1');
@@ -2462,7 +2391,6 @@
     menu.appendChild(hudRow);
     if (isDesktopChatTopWindow()) {
       menu.appendChild(annotRow);
-      menu.appendChild(navRow);
     }
     menu.appendChild(themeRow);
 
@@ -2907,8 +2835,6 @@
     hudSwitchKnobEl = hudSwitchKnob;
     annotSwitchTrackEl = annotSwitchTrack;
     annotSwitchKnobEl = annotSwitchKnob;
-    navSwitchTrackEl = navSwitchTrack;
-    navSwitchKnobEl = navSwitchKnob;
     updateToggleVisual();
   }
 
@@ -2958,9 +2884,6 @@
     } else if (e.key === STORAGE_KEYS.annotatorEnabled) {
       const next = e.newValue !== '0';
       if (next !== annotatorEnabled) setAnnotatorEnabled(next, false);
-    } else if (e.key === STORAGE_KEYS.navigatorEnabled) {
-      const next = e.newValue !== '0';
-      if (next !== navigatorEnabled) setNavigatorEnabled(next, false);
     } else if (e.key === STORAGE_KEYS.docked) {
       const next = e.newValue === '1';
       if (next !== toggleDocked) setToggleDocked(next, false, false);
@@ -2995,37 +2918,24 @@
         onThemeChange: () => {
           updateToggleVisual();
           desktopAnnotator?.syncTheme?.();
-          desktopNavigator?.syncTheme?.();
         },
         onMaintenanceTick: () => {
-          if (toggleBtn && !toggleBtn.isConnected) syncToggleDockState(false);
-          desktopNavigator?.syncLayout?.();
+          if (toggleBtn && !toggleBtn.isConnected) {
+            syncToggleDockState(false);
+            return;
+          }
+          const extNav = findExternalNavTrigger(resolveDockContainer());
+          if (extNav && !extNav.__agDockDragBound) syncDockOrder(false);
         },
       });
-      window.__agHudUpdate = (snap, token) => {
-        const ok = desktopHud ? desktopHud.update(snap, token) : false;
-        if (ok && snap && typeof snap === 'object' && snap.projectHistory) {
-          const pageConvId = desktopHud?.readPageContext?.()?.conversationId ?? null;
-          if ((snap.conversationId ?? null) === pageConvId) {
-            desktopNavigator?.updateProjectHistory?.(snap.projectHistory);
-          }
-        }
-        return ok;
-      };
-      window.__agHudReadPageContext = () => {
-        const base = desktopHud?.readPageContext?.() || {
+      window.__agHudUpdate = (snap, token) => (desktopHud ? desktopHud.update(snap, token) : false);
+      window.__agHudReadPageContext = () =>
+        desktopHud?.readPageContext?.() || {
           conversationId: null,
           activeModelName: '',
           hasComposer: false,
           hudEnabled: hudVisible,
         };
-        return {
-          ...base,
-          navigatorEnabled,
-          historyRevision: desktopNavigator?.getHistoryRevision?.() || '',
-          currentHistoryRevision: desktopNavigator?.getCurrentHistoryRevision?.() || '',
-        };
-      };
       window.__agHudSetEnabled = (next) => setHudVisible(next);
       window.__agHudSetUiTheme = (next) => desktopHud?.setUiTheme?.(next);
       desktopHud.start();
@@ -3042,38 +2952,18 @@
       window.__agAnnotatorSetUiTheme = (next) => desktopAnnotator?.setUiTheme?.(next);
       desktopAnnotator.start();
     }
-    if (typeof createDesktopNavigatorController === 'function') {
-      desktopNavigator = createDesktopNavigatorController({
-        detectDarkTheme,
-        getLang: () => currentLang,
-        getUiTheme: () => uiTheme,
-        isEnabled: navigatorEnabled,
-        isAnnotatorPanelOpen: () => Boolean(desktopAnnotator?.isPanelOpen?.()),
-        addToAnnotator: (payload) => Boolean(desktopAnnotator?.addExternalNote?.(payload)),
-        onTriggerChange: () => syncDockOrder(false),
-        getConversationId: () => {
-          const cid = desktopHud?.readPageContext?.()?.conversationId;
-          if (cid) return cid;
-          try {
-            const view = document.querySelector?.('[data-testid="conversation-view"][data-cascade-id]');
-            const attrId = view?.getAttribute?.('data-cascade-id')?.trim();
-            if (attrId) return attrId;
-            const m = String(location.pathname || '').match(/\/c\/([A-Za-z0-9_-]{1,128})(?:\/|$)/);
-            return m ? m[1] : '__default__';
-          } catch {
-            return '__default__';
-          }
-        },
-      });
-      window.__agNavigatorSetEnabled = (next) => setNavigatorEnabled(next);
-      desktopNavigator.start();
-      syncDockOrder(false);
-    }
+    window.__agAnnotatorBridge = {
+      isPanelOpen: () => Boolean(desktopAnnotator?.isPanelOpen?.()),
+      addExternalNote: (payload) => Boolean(desktopAnnotator?.addExternalNote?.(payload)),
+      getLang: () => currentLang,
+      getUiTheme: () => uiTheme,
+      notifyDockChange: () => syncDockOrder(false),
+    };
+    syncDockOrder(false);
     applyLanguageState();
 
     observer = new MutationObserver((mutations) => {
       desktopAnnotator?.onDomMutations?.(mutations);
-      desktopNavigator?.onDomMutations?.(mutations);
       if (currentLang !== 'zh') return;
       for (const m of mutations) {
         if (m.type === 'characterData') {
@@ -3136,7 +3026,6 @@
     try {
       desktopHud?.cleanup();
       desktopAnnotator?.cleanup();
-      desktopNavigator?.cleanup();
       toggleBtn?.remove();
       menuEl?.remove();
       glassFilterSvg?.remove();
@@ -3144,7 +3033,6 @@
     } catch {}
     desktopHud = null;
     desktopAnnotator = null;
-    desktopNavigator = null;
     dockSlotIndicator = null;
     isCurrentlyDockedInDom = false;
     delete window.__agHudUpdate;
@@ -3153,7 +3041,7 @@
     delete window.__agHudSetUiTheme;
     delete window.__agAnnotatorSetEnabled;
     delete window.__agAnnotatorSetUiTheme;
-    delete window.__agNavigatorSetEnabled;
+    delete window.__agAnnotatorBridge;
     delete window.__agZhSetDocked;
     delete window.__agZhSetDockOrder;
     delete window.__agZhSetUiTheme;
@@ -3168,8 +3056,6 @@
     hudSwitchKnobEl = null;
     annotSwitchTrackEl = null;
     annotSwitchKnobEl = null;
-    navSwitchTrackEl = null;
-    navSwitchKnobEl = null;
     glassFilterSvg = null;
   };
 

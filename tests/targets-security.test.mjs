@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   APP_DESKTOP,
@@ -10,6 +13,12 @@ import {
   parseListeningPorts,
   parsePsOutput,
 } from '../src/daemon/apps.mjs';
+import {
+  acquireRelaunchLock,
+  DEFAULT_RELAUNCH_LOCK_TTL_MS,
+  getRelaunchLockPath,
+  releaseRelaunchLock,
+} from '../src/daemon/relaunch-lock.mjs';
 import { buildInjectionPayload, classifyTarget, validateCdpWsUrl } from '../src/daemon/targets.mjs';
 
 test('validateCdpWsUrl 严格拦截非回环、端口不匹配与畸形 URL', () => {
@@ -154,4 +163,44 @@ test('buildInjectionPayload 为 Swarm 与 IDE Agent 附加执行期校验包装'
   assert.ok(idePayload.includes("location.port !== \"45000\""));
   assert.ok(idePayload.includes("location.pathname !== \"/settings-standalone\""));
   assert.ok(idePayload.includes("document.getElementById('root')"));
+});
+
+test('relaunch-lock 互斥防双重启、TTL 覆盖完整退出等待、目录锁防回收竞态并按应用隔离', (t) => {
+  assert.ok(DEFAULT_RELAUNCH_LOCK_TTL_MS >= 45000, '默认 TTL 应远大于 21 秒最大退出等待');
+  assert.notEqual(getRelaunchLockPath('desktop'), getRelaunchLockPath('ide'), '桌面版与 IDE 锁路径应互相隔离');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-zh-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lockPath = path.join(dir, 'antigravity-cdp-relaunch-desktop.lock');
+
+  const first = acquireRelaunchLock(lockPath, DEFAULT_RELAUNCH_LOCK_TTL_MS, { pid: process.pid, now: 1000 });
+  assert.equal(first.acquired, true);
+
+  // 25 秒内（超过原 21 秒退出等待）存活进程仍持锁，阻止并发重启
+  const blocked = acquireRelaunchLock(lockPath, DEFAULT_RELAUNCH_LOCK_TTL_MS, { pid: process.pid, now: 26000 });
+  assert.equal(blocked.acquired, false);
+
+  // 负时间差（另一进程晚于当前读取 now 才写入更大 ts）不得误判为过期锁
+  const skewBlocked = acquireRelaunchLock(lockPath, DEFAULT_RELAUNCH_LOCK_TTL_MS, { pid: process.pid, now: 500 });
+  assert.equal(skewBlocked.acquired, false);
+
+  // 过期但已有另一进程正在回收（.reap 目录活跃存在），不得抢删新建锁
+  const reaperDir = `${lockPath}.reap`;
+  fs.mkdirSync(reaperDir);
+  const raceBlocked = acquireRelaunchLock(lockPath, 10000, { pid: process.pid, now: 20000 });
+  assert.equal(raceBlocked.acquired, false);
+  fs.rmdirSync(reaperDir);
+
+  // 回收锁释放后，过期锁可被安全接管且旧句柄不可误删新锁
+  const expired = acquireRelaunchLock(lockPath, 10000, { pid: process.pid, now: 20000 });
+  assert.equal(expired.acquired, true);
+  assert.equal(releaseRelaunchLock(first), false);
+  assert.equal(releaseRelaunchLock(expired), true);
+  assert.equal(fs.existsSync(lockPath), false);
+
+  // 僵尸 PID 锁可立即安全回收
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: 99999999, ts: 20000 }), 'utf8');
+  const deadRecovered = acquireRelaunchLock(lockPath, DEFAULT_RELAUNCH_LOCK_TTL_MS, { pid: process.pid, now: 21000 });
+  assert.equal(deadRecovered.acquired, true);
+  assert.equal(releaseRelaunchLock(deadRecovered), true);
 });

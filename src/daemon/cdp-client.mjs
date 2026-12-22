@@ -13,6 +13,7 @@ import {
   isTrustedIdeAgentPort,
   listProcessListeningPorts,
 } from './apps.mjs';
+import { acquireRelaunchLock, getRelaunchLockPath, releaseRelaunchLock } from './relaunch-lock.mjs';
 import {
   buildInjectionPayload,
   classifyTarget,
@@ -257,33 +258,53 @@ async function relaunchAppWithDebugPort(appCfg, pid) {
   const appPath = findAppBundle(appCfg);
   if (!appPath) return false;
 
-  console.error(`[antigravity-zh] 检测到 ${appCfg.name} 未带调试端口，正在自动重启并注入中文…`);
-  try {
-    execFileSync('/usr/bin/osascript', ['-e', `tell application id "${appCfg.bundleId}" to quit`], {
-      timeout: 8000,
-      stdio: 'ignore',
-    });
-  } catch {}
-
-  const exited = await waitForProcessExit(pid, 9000);
-  if (!exited) {
-    try {
-      execFileSync('/bin/kill', ['-TERM', String(pid)], { stdio: 'ignore' });
-    } catch {}
-    await waitForProcessExit(pid, 4000);
+  const lock = acquireRelaunchLock(getRelaunchLockPath(appCfg.id));
+  if (!lock.acquired) {
+    if (lock.error) {
+      console.error(`[antigravity-zh] 无法创建重启协调锁: ${lock.error.message || lock.error}`);
+    } else {
+      console.error(`[antigravity-zh] 检测到其他守护进程正在重启 ${appCfg.name}，等待复用调试端口…`);
+    }
+    return false;
   }
 
-  // 清除可能污染子进程的 ELECTRON_RUN_AS_NODE 环境变量
-  const cleanEnv = { ...process.env };
-  delete cleanEnv.ELECTRON_RUN_AS_NODE;
+  try {
+    // 持锁后二次核对进程状态：防止在等锁期间另一守护进程已完成带调试端口重启，避免误杀新进程
+    const currentProc = findMainProcess(appCfg);
+    if (!currentProc || hasDebugPortFlag(currentProc) || currentProc.pid !== pid) {
+      return false;
+    }
 
-  spawn('/usr/bin/open', ['-a', appPath, '--args', '--remote-debugging-port=0'], {
-    detached: true,
-    stdio: 'ignore',
-    env: cleanEnv,
-  }).unref();
+    console.error(`[antigravity-zh] 检测到 ${appCfg.name} 未带调试端口，正在自动重启并注入中文…`);
+    try {
+      execFileSync('/usr/bin/osascript', ['-e', `tell application id "${appCfg.bundleId}" to quit`], {
+        timeout: 8000,
+        stdio: 'ignore',
+      });
+    } catch {}
 
-  return true;
+    const exited = await waitForProcessExit(pid, 9000);
+    if (!exited) {
+      try {
+        execFileSync('/bin/kill', ['-TERM', String(pid)], { stdio: 'ignore' });
+      } catch {}
+      await waitForProcessExit(pid, 4000);
+    }
+
+    // 清除可能污染子进程的 ELECTRON_RUN_AS_NODE 环境变量
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.ELECTRON_RUN_AS_NODE;
+
+    spawn('/usr/bin/open', ['-a', appPath, '--args', '--remote-debugging-port=0'], {
+      detached: true,
+      stdio: 'ignore',
+      env: cleanEnv,
+    }).unref();
+
+    return true;
+  } finally {
+    releaseRelaunchLock(lock);
+  }
 }
 
 /**
@@ -339,7 +360,7 @@ export async function pushDesktopTelemetryToTarget(wsUrl, collector, { appMainPi
     }
     if (
       !pageCtx?.hasComposer ||
-      (pageCtx.hudEnabled === false && pageCtx.navigatorEnabled === false) ||
+      pageCtx.hudEnabled === false ||
       typeof pageCtx.docToken !== 'string' ||
       !pageCtx.docToken
     ) {
@@ -349,9 +370,6 @@ export async function pushDesktopTelemetryToTarget(wsUrl, collector, { appMainPi
       conversationId: pageCtx.conversationId ?? null,
       activeModelName: pageCtx.activeModelName ?? '',
       budgetUpdate: pageCtx.budgetUpdate ?? null,
-      historyRevision: typeof pageCtx.historyRevision === 'string' ? pageCtx.historyRevision : '',
-      currentHistoryRevision: typeof pageCtx.currentHistoryRevision === 'string' ? pageCtx.currentHistoryRevision : '',
-      includeProjectHistory: pageCtx.navigatorEnabled !== false,
     });
     await session.call('Runtime.evaluate', {
       expression:
@@ -629,9 +647,13 @@ export class AppWatcher {
 
         if (!hasDebugPortFlag(proc)) {
           if (Date.now() - this.lastRelaunch > RELAUNCH_COOLDOWN_MS) {
-            this.lastRelaunch = Date.now();
-            await relaunchAppWithDebugPort(this.appCfg, proc.pid);
-            await sleep(7000);
+            const relaunched = await relaunchAppWithDebugPort(this.appCfg, proc.pid);
+            if (relaunched) {
+              this.lastRelaunch = Date.now();
+              await sleep(7000);
+            } else {
+              await sleep(5000);
+            }
             continue;
           }
           await sleep(3000);
