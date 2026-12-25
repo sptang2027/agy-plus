@@ -48,10 +48,10 @@ Right-click the dual-ring pill anytime to switch between **4 independent themes*
 #### 1. Sky Rack (Default) — Dual-Column Overview &amp; `/compact` Toast
 ![AGY Plus Sky Rack theme](./docs/screenshots/theme-sky.png)
 
-#### 2. Apollo Console — Warm Instrument Palette
+#### 2. Apollo Console — Warm Instrument Palette &amp; Standalone Theme / Language Menu
 ![AGY Plus Apollo Console theme](./docs/screenshots/theme-apollo.png)
 
-#### 3. Mint Editorial — Cream Paper &amp; Sage Accents
+#### 3. Mint Editorial — Google AI Studio API Spend / Budget Tracking &amp; `/compact` Toast
 ![AGY Plus Mint Editorial theme](./docs/screenshots/theme-mint.png)
 
 #### 4. System — Native Translucent Minimalism (Light / Dark Adaptive)

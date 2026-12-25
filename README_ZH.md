@@ -48,10 +48,10 @@
 #### 1. 晴空机柜（Sky · 默认）— 双列监测与智能压缩提醒
 ![AGY Plus 晴空机柜主题](./docs/screenshots/theme-sky.png)
 
-#### 2. 阿波罗（Apollo）— 复古控制台质感
+#### 2. 阿波罗（Apollo）— 复古控制台质感与右键独立外观/语言菜单
 ![AGY Plus 阿波罗主题](./docs/screenshots/theme-apollo.png)
 
-#### 3. 薄荷画报（Mint）— 奶油纸与鼠尾草绿
+#### 3. 薄荷画报（Mint）— Google AI Studio API 花费/预算追踪与智能压缩提醒
 ![AGY Plus 薄荷画报主题](./docs/screenshots/theme-mint.png)
 
 #### 4. 系统（System）— 原生通透极简风格（浅/深色自适应）
