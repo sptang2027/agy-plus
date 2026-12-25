@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-**AGY Plus** (`sptang2027/agy-plus`) is a zero-dependency, zero-patch macOS monitor for Google Antigravity 2.0 Desktop: dual-ring quota & context HUD, Google AI Studio API spend/budget tracking, smart `/compact` reminders, 4 standalone themes (Apollo / Mint / Sky / Glass), and Auto / 中文 / EN switching.
+**AGY Plus** (`sptang2027/agy-plus`) is a zero-dependency, zero-patch macOS monitor for Google Antigravity 2.0 Desktop: dual-ring quota & context HUD, Google AI Studio API spend/budget tracking, smart `/compact` reminders, 4 standalone themes (Apollo / Mint / Sky / System), and Auto / 中文 / EN switching.
 
 Follow [AGENTS.md](./AGENTS.md) for installation, maintenance, and verification:
 

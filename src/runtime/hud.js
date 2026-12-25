@@ -1,11 +1,11 @@
 /**
- * AntiGravity 2.0 桌面版底栏液态玻璃极简岛（样稿 C）与智能压缩上下文提醒模块
+ * AntiGravity 2.0 桌面版底栏双环极简岛（样稿 C）与智能压缩上下文提醒模块
  * 纯原生 DOM + Shadow DOM 零外部依赖，复用 Apple 液态水滴透镜折射光学体系
  * 支持 Google 订阅额度监控与 Google AI Studio API Key (BYOK) 实时花费/预算监控
  * 由 tools/build.mjs 内联至浏览器主 Overlay 中运行
  */
 
-export function createDesktopHudController({ detectDarkTheme, getLang, getUiTheme, isEnabled, onAnchorChange, onThemeChange, onMaintenanceTick }) {
+export function createDesktopHudController({ detectDarkTheme, getLang, getUiTheme, isEnabled, onAnchorChange, onThemeChange, onBeforeOpenPopover, onMaintenanceTick }) {
   const OWN_ATTR = 'data-agy-plus-own';
   const HOST_ATTR = 'data-ag-hud-host';
   const OVERLAY_ATTR = 'data-ag-hud-overlay';
@@ -478,7 +478,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
         --tone-idle: #7A9E94;
       }
 
-      /* glass（经典液态玻璃） */
+      /* glass（系统 / System，保留底层键与变量向后兼容） */
       .root[data-theme="glass"] {
         --fg: #181c22;
         --muted: rgba(54, 62, 74, 0.62);
@@ -2084,10 +2084,17 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
 
     const pillBtn = pillShadow.querySelector('.pill');
     pillBtn.addEventListener('click', (e) => {
+      if (e?.ctrlKey || (typeof e?.button === 'number' && e.button !== 0)) return;
       if (hostEl && hostEl.__agSuppressClickUntil && Date.now() < hostEl.__agSuppressClickUntil) return;
       e.stopPropagation();
       pinned = !pinned;
-      if (!pinned) editingBudget = false;
+      if (pinned) {
+        try {
+          onBeforeOpenPopover?.();
+        } catch {}
+      } else {
+        editingBudget = false;
+      }
       pillBtn.setAttribute('aria-expanded', pinned ? 'true' : 'false');
       lastRenderKey = '';
       renderPill();

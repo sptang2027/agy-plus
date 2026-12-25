@@ -36,7 +36,7 @@
 | **Dual-Ring Context &amp; Quota HUD** | Hard to see current context usage and 5-hour / weekly remaining model quotas at a glance | Compact dual-ring pill anchored cleanly in the Antigravity Desktop composer bar; click to expand a steady two-column overview (no hover jitter) showing used/max tokens, uncached/cached/output/thinking breakdown, cache hit rate, idle cache warmth, and per-pool 5h / weekly reset countdowns |
 | **Google AI Studio API Spend &amp; Budget** | Switching to a local Gemini API Key (BYOK) hides per-token cost and budget burn | Automatically detects local Gemini API Key mode (`isUsingLocalGeminiApiKey`) and switches the right ring to live **today's estimated USD spend**; calculates per-chat / today / monthly cost offline from local SQLite using public Gemini rates (with implicit cache discounts &amp; long-context tiers), links directly to Google AI Studio Spend Cap, and adds local red budget alerts |
 | **Smart `/compact` Reminders** | Long chats silently hit context limits, degrading reasoning and wasting quota | Non-intrusive toast at **75%** (gentle) and **90%** (critical) only when idle; **one-click inserts `/compact`** into the composer without auto-sending and never overwrites an existing unsent draft |
-| **4 Standalone Themes &amp; Language Switcher** | Zero dependency on any other plugin; ready out of the box worldwide | Right-click the dual-ring pill to switch **Apollo / Mint / Sky / Glass** themes (light/dark adaptive, persisted in `agyPlusUiThemeV1` and synced across tabs) and language (**Auto / 中文 / EN**, auto-following page/browser locale) |
+| **4 Standalone Themes &amp; Language Switcher** | Zero dependency on any other plugin; ready out of the box worldwide | Right-click the dual-ring pill to switch **Apollo / Mint / Sky / System** themes (light/dark adaptive, persisted in `agyPlusUiThemeV1` and synced across tabs) and language (**Auto / 中文 / EN**, auto-following page/browser locale) |
 | **Shared Bottom-Bar Drag &amp; Coexistence** | Multiple composer widgets colliding or restarting Antigravity twice | Fixed bottom-bar dock with smooth horizontal drag-to-reorder and FLIP settle animation; syncs sibling order across `agy-plus`, `agy-zh`, `agent-finder`, and `agent-mark` via `agentDockOrderV1` + `agent-dock:sync` and shares the cold-start relaunch lock |
 
 ---
@@ -54,8 +54,8 @@ Right-click the dual-ring pill anytime to switch between **4 independent themes*
 #### 3. Mint Editorial — Cream Paper &amp; Sage Accents
 ![AGY Plus Mint Editorial theme](./docs/screenshots/theme-mint.png)
 
-#### 4. Liquid Glass — Frosted Translucent Glass (Light / Dark Adaptive)
-![AGY Plus Liquid Glass theme](./docs/screenshots/theme-glass.png)
+#### 4. System — Native Translucent Minimalism (Light / Dark Adaptive)
+![AGY Plus System theme](./docs/screenshots/theme-glass.png)
 
 ---
 

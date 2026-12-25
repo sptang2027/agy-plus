@@ -258,6 +258,11 @@ function createEntryTestEnv({
       const idx = list.indexOf(fn);
       if (idx >= 0) list.splice(idx, 1);
     },
+    dispatchEvent(evt) {
+      const list = [...(docListeners.get(evt?.type) || [])];
+      for (const fn of list) fn(evt);
+      return true;
+    },
   };
 
   return {
@@ -347,13 +352,19 @@ test('standalone 4 themes (with agZhUiThemeV1 fallback), right-click menu, Auto/
     assert.equal(env.win.__agyPlusGetState().langMode, 'zh');
     assert.equal(env.win.__agyPlusGetState().lang, 'zh');
 
-    // 5. Cross-tab storage sync updates theme to glass and lang back to en
+    // 5. Cross-tab storage sync updates theme to glass (displayed as 系统 / System) and lang back to en
     env.win.dispatchEvent({ type: 'storage', key: 'agyPlusUiThemeV1', newValue: 'glass' });
     assert.equal(env.win.__agyPlusGetState().uiTheme, 'glass');
     assert.equal(hudEl.shadowRoot.querySelector('.root').getAttribute('data-theme'), 'glass');
+    const glassChoiceBtn = menu.querySelector('[data-agy-plus-theme-choice="glass"]');
+    assert.ok(glassChoiceBtn);
+    assert.equal(glassChoiceBtn.querySelector('[data-agy-plus-chip-text="1"]').textContent, '系统');
+    assert.equal(menu.querySelector('[data-agy-plus-label="theme-badge"]').textContent, '系统 ↻');
 
     env.win.dispatchEvent({ type: 'storage', key: 'agyPlusLang', newValue: 'en' });
     assert.equal(env.win.__agyPlusGetState().lang, 'en');
+    assert.equal(glassChoiceBtn.querySelector('[data-agy-plus-chip-text="1"]').textContent, 'System');
+    assert.equal(menu.querySelector('[data-agy-plus-label="theme-badge"]').textContent, 'System ↻');
   } finally {
     teardown();
   }
@@ -575,5 +586,111 @@ test('hot-upgrade from legacy all-in-one AGY Plus stops legacy 1.2s HUD timer wi
     activeTimers.clear();
     globalThis.setInterval = prevSetInterval;
     globalThis.clearInterval = prevClearInterval;
+  }
+});
+
+test('防误触与左右键彻底互斥：菜单右键关闭不重开、左键只关菜单不弹详情卡、纵向滑 >6px 抑点击、Ctrl+左键过滤与双面板互斥', () => {
+  const env = createEntryTestEnv({
+    initialStorage: { agyPlusUiThemeV1: 'glass' },
+    docLang: 'zh-CN',
+    navLanguage: 'zh-CN',
+  });
+  const teardown = runOverlayInEnv(env);
+  try {
+    const hudEl = env.doc.querySelector('[data-ag-hud-host="1"]');
+    assert.ok(hudEl);
+    const pillBtn = hudEl.shadowRoot.querySelector('.pill');
+    const overlayHost = env.doc.querySelector('[data-ag-hud-overlay="1"]');
+    assert.ok(overlayHost);
+    const pop = overlayHost.shadowRoot.querySelector('.popover');
+    assert.ok(pop);
+
+    // 底层存储值 glass 向后兼容生效
+    assert.equal(env.win.__agyPlusGetState().uiTheme, 'glass');
+    assert.equal(hudEl.shadowRoot.querySelector('.root').getAttribute('data-theme'), 'glass');
+
+    const hudPath = () => [pillBtn, hudEl.shadowRoot, hudEl];
+
+    // 1. 右键打开菜单 -> 显示「系统」，且同时写入短时点击抑制，紧随其后的 click 不弹详情卡
+    hudEl.dispatchEvent({ type: 'contextmenu', preventDefault() {}, stopPropagation() {} });
+    const menu = env.doc.querySelector('[data-agy-plus-menu="1"]');
+    assert.ok(menu);
+    assert.equal(menu.style.display, 'block');
+    assert.equal(
+      menu.querySelector('[data-agy-plus-theme-choice="glass"]')?.querySelector('[data-agy-plus-chip-text="1"]')?.textContent,
+      '系统'
+    );
+    pillBtn.dispatchEvent({ type: 'click', button: 0, ctrlKey: false, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), false, 'contextmenu 后的串联 click 不得弹出额度详情卡');
+
+    // 2. 右键菜单开着时，再次在 hudEl 上右键（先 capture pointerdown button=2 再 contextmenu）-> 只关闭不重开
+    env.doc.dispatchEvent({ type: 'pointerdown', button: 2, ctrlKey: false, target: hudEl, composedPath: hudPath });
+    assert.equal(menu.style.display, 'none');
+    hudEl.dispatchEvent({ type: 'contextmenu', preventDefault() {}, stopPropagation() {} });
+    assert.equal(menu.style.display, 'none', '菜单开着时再右键必须保持关闭，不得先关后重开');
+    assert.equal(pop.classList.contains('is-open'), false);
+
+    // 3. 菜单关闭状态下再次右键，可正常重新打开；再用 macOS Ctrl+左键（capture pointerdown + contextmenu）同样只关闭不重开
+    hudEl.dispatchEvent({ type: 'contextmenu', preventDefault() {}, stopPropagation() {} });
+    assert.equal(menu.style.display, 'block');
+    env.doc.dispatchEvent({ type: 'pointerdown', button: 0, ctrlKey: true, target: hudEl, composedPath: hudPath });
+    hudEl.dispatchEvent({ type: 'contextmenu', preventDefault() {}, stopPropagation() {} });
+    assert.equal(menu.style.display, 'none', '菜单开着时 Ctrl+左键必须保持关闭不重开');
+    assert.equal(pop.classList.contains('is-open'), false);
+
+    // 4. 右键菜单开着时，普通左键点击 hudEl -> 只关闭右键菜单，绝不顺手弹出额度详情卡
+    hudEl.dispatchEvent({ type: 'contextmenu', preventDefault() {}, stopPropagation() {} });
+    assert.equal(menu.style.display, 'block');
+    env.doc.dispatchEvent({ type: 'pointerdown', button: 0, ctrlKey: false, target: hudEl, composedPath: hudPath });
+    hudEl.dispatchEvent({ type: 'pointerdown', button: 0, ctrlKey: false, pointerId: 10, clientX: 450, clientY: 693 });
+    env.win.dispatchEvent({ type: 'pointerup', pointerId: 10, clientX: 450, clientY: 693 });
+    pillBtn.dispatchEvent({ type: 'click', button: 0, ctrlKey: false, stopPropagation() {} });
+    assert.equal(menu.style.display, 'none');
+    assert.equal(pop.classList.contains('is-open'), false, '右键菜单开着时左键点击只关菜单，绝不顺手弹详情卡');
+
+    // 5. 清除抑制后，单指纵向滑动 >6px（dx=0, dy=10）松手后绝不误开额度详情卡，且不改顺序
+    hudEl.__agSuppressClickUntil = 0;
+    const orderBeforeVerticalSwipe = [...env.win.__agyPlusGetState().dockOrder];
+    hudEl.dispatchEvent({ type: 'pointerdown', button: 0, ctrlKey: false, pointerId: 11, clientX: 450, clientY: 693 });
+    env.win.dispatchEvent({ type: 'pointermove', pointerId: 11, clientX: 450, clientY: 703 });
+    env.win.dispatchEvent({ type: 'pointerup', pointerId: 11, clientX: 450, clientY: 703 });
+    pillBtn.dispatchEvent({ type: 'click', button: 0, ctrlKey: false, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), false, '纵向滑动 >6px 松手不得触发点击打开额度详情卡');
+    assert.deepEqual(env.win.__agyPlusGetState().dockOrder, orderBeforeVerticalSwipe);
+
+    // 5b. 斜向滑动（dx=5, dy=5 -> hypot≈7.07 > 6）同样抑制点击
+    hudEl.__agSuppressClickUntil = 0;
+    hudEl.dispatchEvent({ type: 'pointerdown', button: 0, ctrlKey: false, pointerId: 12, clientX: 450, clientY: 693 });
+    env.win.dispatchEvent({ type: 'pointermove', pointerId: 12, clientX: 455, clientY: 698 });
+    env.win.dispatchEvent({ type: 'pointerup', pointerId: 12, clientX: 455, clientY: 698 });
+    pillBtn.dispatchEvent({ type: 'click', button: 0, ctrlKey: false, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), false, '斜向滑动 >6px 松手不得触发点击打开额度详情卡');
+
+    // 6. Ctrl+左键不触发左键详情卡，也不触发拖拽重排
+    hudEl.__agSuppressClickUntil = 0;
+    hudEl.dispatchEvent({ type: 'pointerdown', button: 0, ctrlKey: true, pointerId: 13, clientX: 450, clientY: 693 });
+    env.win.dispatchEvent({ type: 'pointermove', pointerId: 13, clientX: 200, clientY: 693 });
+    env.win.dispatchEvent({ type: 'pointerup', pointerId: 13, clientX: 200, clientY: 693 });
+    pillBtn.dispatchEvent({ type: 'click', button: 0, ctrlKey: true, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), false, 'Ctrl+左键不得打开左键面板');
+    assert.deepEqual(env.win.__agyPlusGetState().dockOrder, orderBeforeVerticalSwipe);
+
+    // 7. 正常左键打开额度详情卡 -> 右键打开外观菜单时显式关闭额度详情卡（两套面板严格互斥）
+    hudEl.__agSuppressClickUntil = 0;
+    pillBtn.dispatchEvent({ type: 'click', button: 0, ctrlKey: false, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), true);
+    assert.equal(menu.style.display, 'none');
+
+    hudEl.dispatchEvent({ type: 'contextmenu', preventDefault() {}, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), false, '右键打开菜单时必须关闭额度详情卡');
+    assert.equal(menu.style.display, 'block');
+
+    // 8. 异常路径强制放行左键打开详情卡时，hud.js 也显式确保右键菜单关闭
+    hudEl.__agSuppressClickUntil = 0;
+    pillBtn.dispatchEvent({ type: 'click', button: 0, ctrlKey: false, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), true);
+    assert.equal(menu.style.display, 'none', '打开额度详情卡时必须确保右键菜单关闭');
+  } finally {
+    teardown();
   }
 });

@@ -1,6 +1,6 @@
 # AGENTS.md — AI Agent Installation & Maintenance Guide
 
-**AGY Plus** (`sptang2027/agy-plus`) is a zero-dependency, zero-patch macOS monitor for **Google Antigravity 2.0 Desktop**: dual-ring quota & context HUD, Google AI Studio API Key (BYOK) spend/budget tracking, and smart 75%/90% `/compact` reminders with 4 standalone themes (Apollo / Mint / Sky / Glass) and Auto / 中文 / EN language switching.
+**AGY Plus** (`sptang2027/agy-plus`) is a zero-dependency, zero-patch macOS monitor for **Google Antigravity 2.0 Desktop**: dual-ring quota & context HUD, Google AI Studio API Key (BYOK) spend/budget tracking, and smart 75%/90% `/compact` reminders with 4 standalone themes (Apollo / Mint / Sky / System) and Auto / 中文 / EN language switching.
 
 > Companion modules split into standalone repos: `sptang2027/agy-zh` (Chinese localization), `sptang2027/agent-mark` (non-blocking paragraph/voice annotations), `sptang2027/agent-finder` (fisheye timeline & full-text search).
 
@@ -54,7 +54,7 @@ Success criteria: output contains `✅ AGY Plus daemon started` and exit code is
 
 After installation succeeds, share these four commands with the user and briefly mention:
 - On cold launch via the original icon, Antigravity automatically restarts once within 3–10 seconds so the daemon can attach over local loopback `127.0.0.1` CDP while preserving Google's code signature (macOS impossible triangle). If the user asked you to install from **inside Antigravity**, warn them beforehand that the app restart will briefly interrupt the active session.
-- Click the bottom-bar dual-ring pill for full context/quota/API spend details; right-click it to switch 4 themes (Apollo / Mint / Sky / Glass) or Language (`Auto / 中文 / EN`); drag it horizontally to reorder bottom-bar widgets alongside `agy-zh`, `agent-finder`, and `agent-mark`.
+- Click the bottom-bar dual-ring pill for full context/quota/API spend details; right-click it to switch 4 themes (Apollo / Mint / Sky / System) or Language (`Auto / 中文 / EN`); drag it horizontally to reorder bottom-bar widgets alongside `agy-zh`, `agent-finder`, and `agent-mark`.
 
 ```text
 Status:    node mac/bin/agy-plus.js --status

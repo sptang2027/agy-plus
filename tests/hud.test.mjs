@@ -274,7 +274,7 @@ function createHudTestEnv({ protocol = 'http:', pathname = '/c/conv-abc-123' } =
   return { win, doc, location: { protocol, hostname: '127.0.0.1', pathname }, textarea, rightGroup, body, convView };
 }
 
-test('样稿 C 液态玻璃极简岛：挂载、读取会话上下文、75%/90% 压缩提醒、一键填入 /compact 与完整清理', () => {
+test('样稿 C 双环极简岛：挂载、读取会话上下文、75%/90% 压缩提醒、一键填入 /compact 与完整清理', () => {
   const env = createHudTestEnv();
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
@@ -845,6 +845,68 @@ test('hud.js 运行期挂载仅清理自有 data-agy-plus-own="1" 节点，不�
     assert.equal(foreignOverlay.isConnected, true, 'Non-owned overlay must not be removed during HUD runtime');
     assert.equal(env.doc.querySelectorAll('[data-agy-plus-own="1"][data-ag-hud-host="1"]').length, 1);
     assert.equal(env.doc.querySelectorAll('[data-agy-plus-own="1"][data-ag-hud-overlay="1"]').length, 1);
+  } finally {
+    hud?.cleanup();
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.location = prevLocation;
+  }
+});
+
+test('hud.js 左右键防误触：过滤 Ctrl+左键、响应点击抑制并在打开额度卡时显式关闭右键菜单', () => {
+  const env = createHudTestEnv();
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevLocation = globalThis.location;
+
+  globalThis.window = env.win;
+  globalThis.document = env.doc;
+  globalThis.location = env.location;
+
+  let hud = null;
+  let beforeOpenCalls = 0;
+  try {
+    hud = createDesktopHudController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      onBeforeOpenPopover: () => {
+        beforeOpenCalls += 1;
+      },
+    });
+    hud.start();
+
+    const hostEl = hud.getHostElement();
+    const pillBtn = hostEl.shadowRoot.querySelector('.pill');
+    const overlayHost = env.doc.querySelectorAll('[data-ag-hud-overlay="1"]')[0];
+    const pop = overlayHost.shadowRoot.querySelector('.popover');
+
+    // 1. Ctrl+左键点击绝不打开额度详情卡
+    pillBtn.dispatchEvent({ type: 'click', button: 0, ctrlKey: true, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), false);
+    assert.equal(beforeOpenCalls, 0);
+
+    // 2. 非左键 click 绝不打开额度详情卡
+    pillBtn.dispatchEvent({ type: 'click', button: 2, ctrlKey: false, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), false);
+    assert.equal(beforeOpenCalls, 0);
+
+    // 3. 短时抑制窗口内左键点击绝不打开额度详情卡
+    hostEl.__agSuppressClickUntil = Date.now() + 350;
+    pillBtn.dispatchEvent({ type: 'click', button: 0, ctrlKey: false, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), false);
+    assert.equal(beforeOpenCalls, 0);
+
+    // 4. 抑制过期后正常左键点击打开详情卡，并显式通知关闭右键菜单
+    hostEl.__agSuppressClickUntil = 0;
+    pillBtn.dispatchEvent({ type: 'click', button: 0, ctrlKey: false, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), true);
+    assert.equal(beforeOpenCalls, 1);
+
+    // 5. 再次左键关闭不重复触发 onBeforeOpenPopover
+    pillBtn.dispatchEvent({ type: 'click', button: 0, ctrlKey: false, stopPropagation() {} });
+    assert.equal(pop.classList.contains('is-open'), false);
+    assert.equal(beforeOpenCalls, 1);
   } finally {
     hud?.cleanup();
     globalThis.window = prevWindow;

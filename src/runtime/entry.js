@@ -3,7 +3,7 @@
  *
  * Focus:
  *   - Quota & context dual-ring HUD + Google AI Studio API spend/budget tracker + 75%/90% /compact reminders
- *   - Standalone 4-theme selector (Apollo / Mint / Sky / Glass) + language switcher (Auto / 中文 / EN)
+ *   - Standalone 4-theme selector (Apollo / Mint / Sky / System) + language switcher (Auto / 中文 / EN)
  *   - Bottom-bar fixed dock with horizontal drag-to-reorder & shared cross-plugin dock protocol
  *
  * Cross-plugin isolation & shared contract:
@@ -92,13 +92,13 @@
       apollo: { full: '阿波罗', short: '阿波罗' },
       mint: { full: '薄荷画报', short: '薄荷' },
       sky: { full: '晴空机柜', short: '晴空' },
-      glass: { full: '液态玻璃', short: '玻璃' },
+      glass: { full: '系统', short: '系统' },
     },
     en: {
       apollo: { full: 'Apollo', short: 'Apollo' },
       mint: { full: 'Mint', short: 'Mint' },
       sky: { full: 'Sky', short: 'Sky' },
-      glass: { full: 'Glass', short: 'Glass' },
+      glass: { full: 'System', short: 'System' },
     },
   };
 
@@ -389,6 +389,7 @@
   let removeHudDragListener = null;
   let boundHudMenuEl = null;
   let removeHudMenuListener = null;
+  let menuClosedByContextPointerDownAt = 0;
   let langAttrObserver = null;
   const activeFlipTimers = new Set();
   const flipTimerByEl = new WeakMap();
@@ -691,8 +692,10 @@
 
     let dragging = false;
     let moved = false;
+    let menuWasClosedOnDown = false;
     let activePointerId = null;
     let startX = 0;
+    let startY = 0;
     let originRect = null;
     let dragW = 0;
     let slotsInfo = null;
@@ -714,7 +717,7 @@
     };
 
     const onDown = (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || e.ctrlKey) return;
       const container = hudEl.parentElement;
       if (!container) return;
       const rect = hudEl.getBoundingClientRect?.();
@@ -725,8 +728,11 @@
       cancelFlipSettle(hudEl);
       dragging = true;
       moved = false;
+      menuWasClosedOnDown = Boolean(hudEl.__agMenuClosedOnDown);
+      hudEl.__agMenuClosedOnDown = false;
       activePointerId = e.pointerId ?? null;
-      startX = e.clientX;
+      startX = Number.isFinite(e.clientX) ? e.clientX : 0;
+      startY = Number.isFinite(e.clientY) ? e.clientY : 0;
       originRect = { left: rect.left, right: rect.right, top: rect.top, width: rect.width, height: rect.height };
       dragW = rect.width || 80;
       prevBoxShadow = hudEl.style.boxShadow || '';
@@ -758,11 +764,12 @@
     const onMove = (e) => {
       if (!dragging) return;
       if (activePointerId !== null && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
-      const dx = e.clientX - startX;
+      const dx = (Number.isFinite(e.clientX) ? e.clientX : startX) - startX;
+      const dy = (Number.isFinite(e.clientY) ? e.clientY : startY) - startY;
       if (!moved) {
-        if (Math.abs(dx) <= 6) return;
+        if (Math.hypot(dx, dy) <= 6) return;
         moved = true;
-        hudEl.__agSuppressClickUntil = Date.now() + 350;
+        hudEl.__agSuppressClickUntil = Math.max(hudEl.__agSuppressClickUntil || 0, Date.now() + 350);
         try {
           if (activePointerId !== null) hudEl.setPointerCapture?.(activePointerId);
         } catch {}
@@ -805,9 +812,10 @@
       hideDockIndicator();
 
       const wasMoved = moved;
-      if (wasMoved) {
-        hudEl.__agSuppressClickUntil = Date.now() + 350;
+      if (wasMoved || menuWasClosedOnDown) {
+        hudEl.__agSuppressClickUntil = Math.max(hudEl.__agSuppressClickUntil || 0, Date.now() + 350);
       }
+      menuWasClosedOnDown = false;
       const visualRect = wasMoved ? hudEl.getBoundingClientRect?.() : null;
       const prevLeft = visualRect && Number.isFinite(visualRect.left) ? visualRect.left : null;
 
@@ -1192,8 +1200,19 @@
     const onContextMenu = (e) => {
       e?.preventDefault?.();
       e?.stopPropagation?.();
-      if (themeMenuEl && themeMenuEl.style.display === 'block') closeThemeMenu();
-      else openThemeMenu(hudEl);
+      const now = Date.now();
+      hudEl.__agSuppressClickUntil = Math.max(hudEl.__agSuppressClickUntil || 0, now + 350);
+      if (menuClosedByContextPointerDownAt && now - menuClosedByContextPointerDownAt < 500) {
+        menuClosedByContextPointerDownAt = 0;
+        closeThemeMenu();
+        return;
+      }
+      menuClosedByContextPointerDownAt = 0;
+      if (themeMenuEl && themeMenuEl.style.display === 'block') {
+        closeThemeMenu();
+      } else {
+        openThemeMenu(hudEl);
+      }
     };
     hudEl.addEventListener('contextmenu', onContextMenu);
     boundHudMenuEl = hudEl;
@@ -1254,6 +1273,19 @@
     if (!themeMenuEl || themeMenuEl.style.display !== 'block') return;
     const path = typeof e?.composedPath === 'function' ? e.composedPath() : [e?.target];
     if (path.includes(themeMenuEl)) return;
+    const hudEl = desktopHud?.getHostElement?.() || boundHudMenuEl;
+    const isHudTarget = Boolean(hudEl && (path.includes(hudEl) || e?.target === hudEl));
+    if (isHudTarget) {
+      const now = Date.now();
+      const isContextGesture = e?.button === 2 || (e?.button === 0 && Boolean(e?.ctrlKey));
+      if (isContextGesture) {
+        menuClosedByContextPointerDownAt = now;
+        hudEl.__agMenuClosedOnDown = false;
+      } else {
+        hudEl.__agMenuClosedOnDown = true;
+      }
+      hudEl.__agSuppressClickUntil = Math.max(hudEl.__agSuppressClickUntil || 0, now + 350);
+    }
     closeThemeMenu();
   }
 
@@ -1273,6 +1305,7 @@
         isEnabled: hudEnabled,
         onAnchorChange: () => syncDockOrder(),
         onThemeChange: () => updateThemeMenuVisual(),
+        onBeforeOpenPopover: () => closeThemeMenu(),
         onMaintenanceTick: () => {
           syncDockOrder();
           if (langMode === 'auto') applyEffectiveLang();
@@ -1367,6 +1400,7 @@
     desktopHud = null;
     themeMenuEl = null;
     dockSlotIndicator = null;
+    menuClosedByContextPointerDownAt = 0;
 
     delete window.__agHudUpdate;
     delete window.__agHudReadPageContext;
