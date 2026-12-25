@@ -1,11 +1,11 @@
 #!/bin/bash
-# 双击运行即可更新到最新版（仅限 macOS）
+# Double-click to update AGY Plus (macOS only)
 set -u
 cd "$(dirname "$0")" || exit 1
 
 echo
 echo "======================================"
-echo "  AntiGravity 2.0 中文汉化 · 更新"
+echo "  AGY Plus · Update (macOS)"
 echo "======================================"
 echo
 
@@ -15,9 +15,9 @@ if ./mac/update.sh; then
   :
 else
   echo
-  echo "❌ 更新失败，请把上面的错误信息截图反馈。"
+  echo "❌ Update failed. Please share the output above."
 fi
 
 echo
-read -r -n 1 -s -p "按任意键关闭窗口…"
+read -r -n 1 -s -p "Press any key to close..."
 echo

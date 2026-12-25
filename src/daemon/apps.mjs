@@ -1,5 +1,5 @@
 /**
- * macOS Antigravity 桌面版与 Antigravity IDE 应用探测、进程与端口归属校验模块
+ * macOS Antigravity Desktop application discovery, process inspection, and loopback port ownership helpers.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,20 +14,12 @@ export const APP_DESKTOP = Object.freeze({
   exeRelPath: 'Contents/MacOS/Antigravity',
 });
 
-export const APP_IDE = Object.freeze({
-  id: 'ide',
-  name: 'Antigravity IDE',
-  bundleName: 'Antigravity IDE.app',
-  bundleId: 'com.google.antigravity-ide',
-  exeRelPath: 'Contents/MacOS/Electron',
-});
-
-export const SUPPORTED_APPS = Object.freeze([APP_DESKTOP, APP_IDE]);
+export const SUPPORTED_APPS = Object.freeze([APP_DESKTOP]);
 
 /**
- * 定位已安装的 .app 目录（优先 /Applications，其次 ~/Applications）
+ * Locate the installed .app bundle (checks /Applications first, then ~/Applications).
  */
-export function findAppBundle(appCfg, envOverride = null) {
+export function findAppBundle(appCfg = APP_DESKTOP, envOverride = null) {
   if (envOverride && fs.existsSync(envOverride)) return envOverride;
   const candidates = [
     path.join('/Applications', appCfg.bundleName),
@@ -42,7 +34,7 @@ export function findAppBundle(appCfg, envOverride = null) {
 }
 
 /**
- * 解析 `ps -eo pid,ppid,command` 输出
+ * Parse `ps -eo pid,ppid,command` output.
  * @param {string} psOutput
  * @returns {Array<{ pid: number, ppid: number, command: string }>}
  */
@@ -72,20 +64,22 @@ export function readProcessTable() {
 }
 
 /**
- * 在进程表中找到指定 App 的主进程记录
+ * Locate the main process record for the target App.
  */
-export function findMainProcess(appCfg, processTable = null) {
+export function findMainProcess(appCfg = APP_DESKTOP, processTable = null) {
   const table = processTable ?? readProcessTable();
   const exeMarker = `/${appCfg.bundleName}/${appCfg.exeRelPath}`;
   for (const proc of table) {
-    const cmd = proc.command;
-    if (
-      cmd.includes(exeMarker) &&
-      !cmd.includes('antigravity-zh-patch') &&
-      !cmd.includes('Helper') &&
-      !cmd.includes('--type=') &&
-      !cmd.includes(' -e ')
-    ) {
+    const trimmed = String(proc.command || '').trimStart();
+    const exeIdx = trimmed.indexOf(exeMarker);
+    if (exeIdx < 0) continue;
+    const afterExe = trimmed.slice(exeIdx + exeMarker.length);
+    if (afterExe.length > 0 && !/^\s/.test(afterExe)) continue;
+    const prefix = trimmed.slice(0, exeIdx);
+    if (prefix && !prefix.startsWith('/')) continue;
+    if (/\s+\//.test(prefix)) continue;
+    if (/\s-[a-zA-Z]|\b(?:node|zsh|bash|sh|python\d*|osascript)\b/i.test(prefix)) continue;
+    if (!trimmed.includes('Helper') && !trimmed.includes('--type=')) {
       return proc;
     }
   }
@@ -93,7 +87,7 @@ export function findMainProcess(appCfg, processTable = null) {
 }
 
 /**
- * 判断主进程命令行是否携带 --remote-debugging-port 参数
+ * Check whether the main process command line includes --remote-debugging-port.
  */
 export function hasDebugPortFlag(proc) {
   if (!proc || !proc.command) return false;
@@ -101,7 +95,7 @@ export function hasDebugPortFlag(proc) {
 }
 
 /**
- * 解析 lsof 输出，提取指定进程在 127.0.0.1 上 LISTEN 的全部 TCP 端口
+ * Parse lsof output to extract loopback TCP LISTEN ports.
  */
 export function parseListeningPorts(lsofOutput) {
   const ports = new Set();
@@ -113,7 +107,7 @@ export function parseListeningPorts(lsofOutput) {
 }
 
 /**
- * 获取某 PID 监听的本机回环 TCP 端口（天然具备端口进程归属保证）
+ * List loopback TCP ports actively listened on by a given PID.
  */
 export function listProcessListeningPorts(pid) {
   if (!pid) return [];
@@ -128,7 +122,7 @@ export function listProcessListeningPorts(pid) {
 }
 
 /**
- * 查找监听指定本机回环端口的 PID 列表
+ * List PIDs listening on a given local TCP port.
  */
 export function findPidsListeningOnPort(port) {
   if (!port || port <= 0 || port > 65535) return [];
@@ -150,7 +144,7 @@ export function findPidsListeningOnPort(port) {
 }
 
 /**
- * 校验 childPid 是否位于 ancestorPid 的进程派生链中
+ * Verify whether childPid is within ancestorPid's process tree.
  */
 export function isPidDescendantOf(childPid, ancestorPid, processTable = null) {
   if (!childPid || !ancestorPid) return false;
@@ -165,32 +159,6 @@ export function isPidDescendantOf(childPid, ancestorPid, processTable = null) {
     const info = byPid.get(cur);
     if (!info) break;
     cur = info.ppid;
-  }
-  return false;
-}
-
-/**
- * 校验 IDE Agent iframe 监听端口是否由本 IDE 进程树内的受信任进程（如 ~/.gemini/bin/agy）提供
- */
-export function isTrustedIdeAgentPort(agentPort, ideMainPid, options = {}) {
-  if (!agentPort || !ideMainPid) return false;
-  const pids = options.listeningPids ?? findPidsListeningOnPort(agentPort);
-  if (!pids.length) return false;
-  const table = options.processTable ?? readProcessTable();
-  const byPid = new Map(table.map((p) => [p.pid, p]));
-  const expectedAgyPath = options.expectedAgyPath ?? path.join(os.homedir(), '.gemini', 'bin', 'agy');
-
-  for (const pid of pids) {
-    if (!isPidDescendantOf(pid, ideMainPid, table)) continue;
-    const info = byPid.get(pid);
-    if (!info) continue;
-    // 允许 ~/.gemini/bin/agy 或 IDE 自身 Helper/Electron 进程派生的本地服务
-    if (
-      info.command.includes(expectedAgyPath) ||
-      info.command.includes('/Antigravity IDE.app/')
-    ) {
-      return true;
-    }
   }
   return false;
 }

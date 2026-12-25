@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   APP_DESKTOP,
-  APP_IDE,
   findMainProcess,
   hasDebugPortFlag,
   isPidDescendantOf,
-  isTrustedIdeAgentPort,
   parseListeningPorts,
   parsePsOutput,
 } from '../src/daemon/apps.mjs';
+import { isLegacyLaunchAgentOwnedByRepo } from '../src/daemon/legacy-migration.mjs';
 import {
   acquireRelaunchLock,
   DEFAULT_RELAUNCH_LOCK_TTL_MS,
@@ -21,7 +22,10 @@ import {
 } from '../src/daemon/relaunch-lock.mjs';
 import { buildInjectionPayload, classifyTarget, validateCdpWsUrl } from '../src/daemon/targets.mjs';
 
-test('validateCdpWsUrl 严格拦截非回环、端口不匹配与畸形 URL', () => {
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+
+test('validateCdpWsUrl rejects non-loopback, wrong-port, credentialed, and malformed URLs', () => {
   assert.ok(validateCdpWsUrl('ws://127.0.0.1:9222/devtools/browser/abc', 9222, '/devtools/browser/'));
   assert.ok(validateCdpWsUrl('ws://localhost:9222/devtools/page/123', 9222, '/devtools/page/'));
   assert.equal(validateCdpWsUrl('ws://192.168.1.5:9222/devtools/page/123', 9222, '/devtools/page/'), null);
@@ -31,8 +35,7 @@ test('validateCdpWsUrl 严格拦截非回环、端口不匹配与畸形 URL', ()
   assert.equal(validateCdpWsUrl('ws://127.0.0.1:9222/other/123', 9222, '/devtools/page/'), null);
 });
 
-test('classifyTarget 准确识别桌面版、Swarm 子帧、IDE 主页与受控 Agent iframe 并拦截外部网页', () => {
-  // 桌面版主页 & 首屏
+test('classifyTarget allows Antigravity Desktop loopback/splash pages and blocks external pages, iframes, and workers', () => {
   assert.deepEqual(
     classifyTarget({ id: '1', type: 'page', url: 'http://127.0.0.1:51234/' }, APP_DESKTOP),
     { kind: 'main' }
@@ -41,72 +44,17 @@ test('classifyTarget 准确识别桌面版、Swarm 子帧、IDE 主页与受控 
     classifyTarget({ id: '2', type: 'page', url: 'data:text/html;charset=utf-8,<html></html>' }, APP_DESKTOP),
     { kind: 'main' }
   );
-  // 拒绝外部网页与 worker
   assert.equal(classifyTarget({ id: '3', type: 'page', url: 'https://google.com/' }, APP_DESKTOP), null);
   assert.equal(classifyTarget({ id: '4', type: 'service_worker', url: 'http://127.0.0.1:51234/sw.js' }, APP_DESKTOP), null);
-
-  // Swarm plugin:// iframe（桌面版与 IDE 均支持）
-  assert.deepEqual(
-    classifyTarget({ id: '5', type: 'iframe', url: 'plugin://swarm--swarm_board-a1b2c3/?token=secret' }, APP_DESKTOP),
-    { kind: 'swarm', host: 'swarm--swarm_board-a1b2c3' }
-  );
-  assert.equal(
-    classifyTarget({ id: '6', type: 'page', url: 'plugin://swarm--swarm_board-a1b2c3/' }, APP_DESKTOP),
-    null,
-    'Swarm 必须是 iframe 类型'
-  );
-  assert.equal(
-    classifyTarget({ id: '7', type: 'iframe', url: 'plugin://other--plugin-123/' }, APP_DESKTOP),
-    null
-  );
-
-  // IDE 主页面与 Jetski Agent 页面
-  assert.deepEqual(
-    classifyTarget(
-      { id: '8', type: 'page', url: 'vscode-file://vscode-app/Applications/Antigravity%20IDE.app/workbench.html' },
-      APP_IDE
-    ),
-    { kind: 'main' }
-  );
-  assert.deepEqual(
-    classifyTarget(
-      { id: '9', type: 'page', url: 'file:///Applications/Antigravity%20IDE.app/workbench-jetski-agent.html' },
-      APP_IDE
-    ),
-    { kind: 'main' }
-  );
-
-  // IDE Agent iframe 白名单与防路径穿越
-  assert.deepEqual(
-    classifyTarget({ id: '10', type: 'iframe', url: 'http://127.0.0.1:43210/settings-standalone' }, APP_IDE),
-    { kind: 'ide-agent', agentPort: 43210, route: '/settings-standalone' }
-  );
-  assert.deepEqual(
-    classifyTarget({ id: '11', type: 'iframe', url: 'http://127.0.0.1:43210/c/conv_123' }, APP_IDE),
-    { kind: 'ide-agent', agentPort: 43210, route: '/c/conv_123' }
-  );
-  assert.equal(
-    classifyTarget({ id: '12', type: 'iframe', url: 'http://127.0.0.1:43210/../../etc/passwd' }, APP_IDE),
-    null
-  );
-  assert.equal(
-    classifyTarget({ id: '13', type: 'iframe', url: 'http://127.0.0.1:43210/unknown-route' }, APP_IDE),
-    null
-  );
-  assert.equal(
-    classifyTarget({ id: '14', type: 'iframe', url: 'http://127.0.0.1:43210/settings-standalone' }, APP_DESKTOP),
-    null,
-    'ide-agent 路由只对 IDE 生效'
-  );
+  assert.equal(classifyTarget({ id: '5', type: 'iframe', url: 'plugin://swarm--swarm_board-a1b2c3/' }, APP_DESKTOP), null);
+  assert.equal(classifyTarget({ id: '6', type: 'iframe', url: 'http://127.0.0.1:43210/settings-standalone' }, APP_DESKTOP), null);
 });
 
-test('apps.mjs 进程识别、端口解析与 IDE Agent 父进程链安全校验', () => {
+test('apps.mjs identifies Antigravity Desktop main process, listening ports, and process-tree ancestry', () => {
   const fakePs = `
   100     1 /Applications/Antigravity.app/Contents/MacOS/Antigravity --remote-debugging-port=0
   101   100 /Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper --type=renderer
-  200     1 /Applications/Antigravity IDE.app/Contents/MacOS/Electron --remote-debugging-port=0
-  250   200 /Applications/Antigravity IDE.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper --type=utility
-  300   250 /Users/tester/.gemini/bin/agy serve --port 45000
+  102   101 /Applications/Antigravity.app/Contents/Resources/language_server_macos_arm --http_port=51234
   999     1 /usr/local/bin/rogue-server --port 45001
   `;
   const table = parsePsOutput(fakePs);
@@ -114,29 +62,17 @@ test('apps.mjs 进程识别、端口解析与 IDE Agent 父进程链安全校验
   const desk = findMainProcess(APP_DESKTOP, table);
   assert.equal(desk?.pid, 100);
   assert.equal(hasDebugPortFlag(desk), true);
+  assert.equal(isPidDescendantOf(102, 100, table), true);
+  assert.equal(isPidDescendantOf(999, 100, table), false);
 
-  const ide = findMainProcess(APP_IDE, table);
-  assert.equal(ide?.pid, 200);
-  assert.equal(isPidDescendantOf(300, 200, table), true);
-  assert.equal(isPidDescendantOf(999, 200, table), false);
-
-  assert.equal(
-    isTrustedIdeAgentPort(45000, 200, {
-      listeningPids: [300],
-      processTable: table,
-      expectedAgyPath: '/Users/tester/.gemini/bin/agy',
-    }),
-    true
-  );
-  assert.equal(
-    isTrustedIdeAgentPort(45001, 200, {
-      listeningPids: [999],
-      processTable: table,
-      expectedAgyPath: '/Users/tester/.gemini/bin/agy',
-    }),
-    false,
-    '非 IDE 派生进程监听的本地端口必须拒绝注入'
-  );
+  // Opening a project folder named "agy-plus" must still match the real Antigravity main process,
+  // while other binaries taking the Antigravity executable path as an argument (e.g. vim) must be rejected.
+  const projectPs = parsePsOutput(`
+  199     1 /usr/bin/vim /Applications/Antigravity.app/Contents/MacOS/Antigravity
+  200     1 /opt/homebrew/bin/node /Users/tang/agy-plus/mac/bin/agy-plus.js --watch
+  201     1 /Applications/Antigravity.app/Contents/MacOS/Antigravity /Users/tang/agy-plus --remote-debugging-port=0
+  `);
+  assert.equal(findMainProcess(APP_DESKTOP, projectPs)?.pid, 201);
 
   const lsofSample = `
   Antigravi 100 tang 22u IPv4 0x1 0t0 TCP 127.0.0.1:53471 (LISTEN)
@@ -146,61 +82,170 @@ test('apps.mjs 进程识别、端口解析与 IDE Agent 父进程链安全校验
   assert.deepEqual(parseListeningPorts(lsofSample), [53471, 60000]);
 });
 
-test('buildInjectionPayload 为 Swarm 与 IDE Agent 附加执行期校验包装', () => {
-  const swarmPayload = buildInjectionPayload(
-    { kind: 'swarm', host: 'swarm--swarm_board-abc' },
-    '/*swarm*/',
-    { fingerprint: 'fp-swarm' }
-  );
-  assert.ok(swarmPayload.includes("location.protocol !== 'plugin:'"));
-  assert.ok(swarmPayload.includes('"swarm--swarm_board-abc"'));
-
-  const idePayload = buildInjectionPayload(
-    { kind: 'ide-agent', agentPort: 45000, route: '/settings-standalone' },
-    '/*main*/',
-    { fingerprint: 'fp-main', customEntries: [['turbo', '极速']] }
-  );
-  assert.ok(idePayload.includes("location.port !== \"45000\""));
-  assert.ok(idePayload.includes("location.pathname !== \"/settings-standalone\""));
-  assert.ok(idePayload.includes("document.getElementById('root')"));
+test('buildInjectionPayload injects isolated __agyPlusRequestedFingerprint preamble', () => {
+  const payload = buildInjectionPayload({ kind: 'main' }, '/*overlay*/', { fingerprint: 'agy-plus-abc123' });
+  assert.ok(payload.includes('window.__agyPlusRequestedFingerprint = "agy-plus-abc123";'));
+  assert.ok(payload.includes('/*overlay*/'));
+  assert.equal(buildInjectionPayload(null, '/*overlay*/', { fingerprint: 'x' }), '');
 });
 
-test('relaunch-lock 互斥防双重启、TTL 覆盖完整退出等待、目录锁防回收竞态并按应用隔离', (t) => {
-  assert.ok(DEFAULT_RELAUNCH_LOCK_TTL_MS >= 45000, '默认 TTL 应远大于 21 秒最大退出等待');
-  assert.notEqual(getRelaunchLockPath('desktop'), getRelaunchLockPath('ide'), '桌面版与 IDE 锁路径应互相隔离');
+test('relaunch-lock prevents double restart, preserves shared lock path contract, and safely reaps stale locks', (t) => {
+  assert.ok(DEFAULT_RELAUNCH_LOCK_TTL_MS >= 45000);
+  assert.equal(
+    getRelaunchLockPath('desktop'),
+    path.join(os.tmpdir(), 'antigravity-cdp-relaunch-desktop.lock')
+  );
+  assert.notEqual(getRelaunchLockPath('desktop'), getRelaunchLockPath('ide'));
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-zh-lock-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-plus-lock-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const lockPath = path.join(dir, 'antigravity-cdp-relaunch-desktop.lock');
 
   const first = acquireRelaunchLock(lockPath, DEFAULT_RELAUNCH_LOCK_TTL_MS, { pid: process.pid, now: 1000 });
   assert.equal(first.acquired, true);
 
-  // 25 秒内（超过原 21 秒退出等待）存活进程仍持锁，阻止并发重启
   const blocked = acquireRelaunchLock(lockPath, DEFAULT_RELAUNCH_LOCK_TTL_MS, { pid: process.pid, now: 26000 });
   assert.equal(blocked.acquired, false);
 
-  // 负时间差（另一进程晚于当前读取 now 才写入更大 ts）不得误判为过期锁
   const skewBlocked = acquireRelaunchLock(lockPath, DEFAULT_RELAUNCH_LOCK_TTL_MS, { pid: process.pid, now: 500 });
   assert.equal(skewBlocked.acquired, false);
 
-  // 过期但已有另一进程正在回收（.reap 目录活跃存在），不得抢删新建锁
   const reaperDir = `${lockPath}.reap`;
   fs.mkdirSync(reaperDir);
   const raceBlocked = acquireRelaunchLock(lockPath, 10000, { pid: process.pid, now: 20000 });
   assert.equal(raceBlocked.acquired, false);
   fs.rmdirSync(reaperDir);
 
-  // 回收锁释放后，过期锁可被安全接管且旧句柄不可误删新锁
   const expired = acquireRelaunchLock(lockPath, 10000, { pid: process.pid, now: 20000 });
   assert.equal(expired.acquired, true);
   assert.equal(releaseRelaunchLock(first), false);
   assert.equal(releaseRelaunchLock(expired), true);
   assert.equal(fs.existsSync(lockPath), false);
 
-  // 僵尸 PID 锁可立即安全回收
   fs.writeFileSync(lockPath, JSON.stringify({ pid: 99999999, ts: 20000 }), 'utf8');
   const deadRecovered = acquireRelaunchLock(lockPath, DEFAULT_RELAUNCH_LOCK_TTL_MS, { pid: process.pid, now: 21000 });
   assert.equal(deadRecovered.acquired, true);
   assert.equal(releaseRelaunchLock(deadRecovered), true);
+});
+
+test('legacy LaunchAgent ownership strictly matches ProgramArguments entry script to <repo>/mac/bin/antigravity-zh-patch.js', (t) => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-plus-migrate-'));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const repoDir = path.join(tmpRoot, 'agy-plus');
+  const nestedDir = path.join(repoDir, 'sub-install');
+  const otherDir = path.join(tmpRoot, 'agy-zh');
+  fs.mkdirSync(path.join(repoDir, 'mac', 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(nestedDir, 'mac', 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(otherDir, 'mac', 'bin'), { recursive: true });
+
+  const exactEntry = path.join(repoDir, 'mac', 'bin', 'antigravity-zh-patch.js');
+  const unnormalizedEntry = path.join(repoDir, 'mac', 'bin', '..', 'bin', 'antigravity-zh-patch.js');
+
+  // 1. Exact entry script match -> true
+  assert.equal(
+    isLegacyLaunchAgentOwnedByRepo(
+      {
+        Label: 'com.a1412.antigravity.zhpatch',
+        ProgramArguments: ['/opt/homebrew/bin/node', exactEntry, '--watch'],
+      },
+      repoDir
+    ),
+    true
+  );
+
+  // 1b. Normalized path & direct executable entry -> true
+  assert.equal(
+    isLegacyLaunchAgentOwnedByRepo({ ProgramArguments: ['/opt/homebrew/bin/node', '--no-warnings', unnormalizedEntry] }, repoDir),
+    true
+  );
+  assert.equal(isLegacyLaunchAgentOwnedByRepo({ ProgramArguments: [exactEntry, '--watch'] }, repoDir), true);
+
+  // 2. Only StandardOutPath / StandardErrorPath inside repoDir while ProgramArguments belongs elsewhere -> false
+  assert.equal(
+    isLegacyLaunchAgentOwnedByRepo(
+      {
+        Label: 'com.a1412.antigravity.zhpatch',
+        ProgramArguments: ['/opt/homebrew/bin/node', path.join(otherDir, 'mac', 'bin', 'antigravity-zh-patch.js'), '--watch'],
+        StandardOutPath: path.join(repoDir, 'mac', 'logs', 'zhpatch.log'),
+        StandardErrorPath: path.join(repoDir, 'mac', 'logs', 'zhpatch.err.log'),
+      },
+      repoDir
+    ),
+    false
+  );
+
+  // 3. Independent install inside a subdirectory of repoDir -> false
+  assert.equal(
+    isLegacyLaunchAgentOwnedByRepo(
+      {
+        ProgramArguments: ['/opt/homebrew/bin/node', path.join(nestedDir, 'mac', 'bin', 'antigravity-zh-patch.js'), '--watch'],
+      },
+      repoDir
+    ),
+    false
+  );
+
+  // 4. Other script receiving repo's legacy path merely as a CLI arg, or new agy-plus.js entry -> false
+  assert.equal(
+    isLegacyLaunchAgentOwnedByRepo(
+      { ProgramArguments: ['/opt/homebrew/bin/node', path.join(otherDir, 'runner.js'), exactEntry] },
+      repoDir
+    ),
+    false
+  );
+  assert.equal(
+    isLegacyLaunchAgentOwnedByRepo(
+      { ProgramArguments: ['/opt/homebrew/bin/node', path.join(repoDir, 'mac', 'bin', 'agy-plus.js'), '--watch'] },
+      repoDir
+    ),
+    false
+  );
+
+  // 5. End-to-end plutil -convert json -o - | node legacy-migration.mjs --check-stdin check
+  if (process.platform === 'darwin') {
+    const buildPlistXml = (progArgs, logDir) => `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.a1412.antigravity.zhpatch</string>
+  <key>ProgramArguments</key>
+  <array>
+    ${progArgs.map((a) => `<string>${a}</string>`).join('\n    ')}
+  </array>
+  <key>StandardOutPath</key>
+  <string>${path.join(logDir, 'zhpatch.log')}</string>
+</dict>
+</plist>`;
+
+    const runCliPipe = (plistXml) => {
+      const plistFile = path.join(tmpRoot, `case-${Math.random().toString(36).slice(2)}.plist`);
+      fs.writeFileSync(plistFile, plistXml, 'utf8');
+      const jsonOut = execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plistFile], { encoding: 'utf8' });
+      try {
+        execFileSync(process.execPath, [path.join(ROOT, 'src', 'daemon', 'legacy-migration.mjs'), '--check-stdin', repoDir], {
+          input: jsonOut,
+          stdio: ['pipe', 'ignore', 'ignore'],
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    assert.equal(runCliPipe(buildPlistXml(['/opt/homebrew/bin/node', exactEntry, '--watch'], repoDir)), true);
+    assert.equal(
+      runCliPipe(
+        buildPlistXml(['/opt/homebrew/bin/node', path.join(otherDir, 'mac', 'bin', 'antigravity-zh-patch.js'), '--watch'], repoDir)
+      ),
+      false
+    );
+    assert.equal(
+      runCliPipe(
+        buildPlistXml(['/opt/homebrew/bin/node', path.join(nestedDir, 'mac', 'bin', 'antigravity-zh-patch.js'), '--watch'], nestedDir)
+      ),
+      false
+    );
+  }
 });

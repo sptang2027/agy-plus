@@ -1,8 +1,8 @@
 /**
- * CDP 浏览器级事件驱动长连接 + 精准注入 + 断线重连 + 自愈模块（纯 Node 22 原生 WebSocket / fetch）
+ * Event-driven CDP browser watcher, target injection, telemetry push, and cold-start self-healing.
+ * Pure Node.js 22+ native WebSocket & fetch (zero external dependencies).
  */
 import { execFileSync, spawn } from 'node:child_process';
-import crypto from 'node:crypto';
 import {
   APP_DESKTOP,
   findAppBundle,
@@ -10,7 +10,6 @@ import {
   findPidsListeningOnPort,
   hasDebugPortFlag,
   isPidDescendantOf,
-  isTrustedIdeAgentPort,
   listProcessListeningPorts,
 } from './apps.mjs';
 import { acquireRelaunchLock, getRelaunchLockPath, releaseRelaunchLock } from './relaunch-lock.mjs';
@@ -40,7 +39,7 @@ async function fetchLoopbackJson(port, endpoint) {
 }
 
 /**
- * 在指定 PID 监听的回环端口中，探测真正响应 CDP `/json/version` 且浏览器 WS 地址合法的调试端口
+ * Probe loopback ports owned by the target PID for a valid CDP `/json/version` endpoint.
  */
 export async function probeAppCdpPort(pid) {
   const ports = listProcessListeningPorts(pid);
@@ -63,7 +62,6 @@ export async function listCdpTargets(port) {
       if (!t || !t.id || IGNORED_TARGET_TYPES.has(t.type)) continue;
       const wsUrl = validateCdpWsUrl(t.webSocketDebuggerUrl, port, '/devtools/page/');
       if (!wsUrl) continue;
-      // 校验路径尾部 target ID 与 JSON id 一致
       if (!wsUrl.endsWith(`/${t.id}`)) continue;
       valid.push({ ...t, webSocketDebuggerUrl: wsUrl, debugPort: port });
     }
@@ -83,7 +81,7 @@ function openWebSocket(wsUrl, timeoutMs = WS_CONNECT_TIMEOUT_MS) {
       try {
         ws.close();
       } catch {}
-      reject(new Error('WebSocket 连接超时'));
+      reject(new Error('WebSocket connection timeout'));
     }, timeoutMs);
 
     ws.addEventListener(
@@ -102,7 +100,7 @@ function openWebSocket(wsUrl, timeoutMs = WS_CONNECT_TIMEOUT_MS) {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        reject(new Error(err?.message || 'WebSocket 连接失败'));
+        reject(new Error(err?.message || 'WebSocket connection failed'));
       },
       { once: true }
     );
@@ -135,13 +133,13 @@ class CdpSession {
   call(method, params = {}, timeoutMs = CDP_CALL_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
       if (this.ws.readyState !== WebSocket.OPEN) {
-        reject(new Error('WebSocket 未连接'));
+        reject(new Error('WebSocket is not open'));
         return;
       }
       const id = this.nextId++;
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`${method} 超时`));
+        reject(new Error(`${method} timed out`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try {
@@ -158,7 +156,7 @@ class CdpSession {
     this.ws.removeEventListener('message', this.onMessage);
     for (const [, entry] of this.pending) {
       clearTimeout(entry.timer);
-      entry.reject(new Error('会话已关闭'));
+      entry.reject(new Error('CDP session closed'));
     }
     this.pending.clear();
     try {
@@ -169,8 +167,8 @@ class CdpSession {
 
 async function isTargetInjectedOnSession(session, expectedFingerprint) {
   const expr =
-    `window.__agZhInstalled === true && window.__agZhDocument === document && ` +
-    `window.__agZhFingerprint === ${JSON.stringify(expectedFingerprint)}`;
+    `window.__agyPlusInstalled === true && window.__agyPlusDocument === document && ` +
+    `window.__agyPlusFingerprint === ${JSON.stringify(expectedFingerprint)}`;
   try {
     const res = await session.call('Runtime.evaluate', { expression: expr, returnByValue: true });
     return res?.result?.value === true;
@@ -180,58 +178,32 @@ async function isTargetInjectedOnSession(session, expectedFingerprint) {
 }
 
 /**
- * 计算主脚本与自定义词表联合后的动态指纹（自定义词表变化即触发热更新）
+ * Fingerprint check -> inject -> verify on a single classified CDP target.
  */
-export function computeEffectiveFingerprint(baseFingerprint, customHash = 'none') {
-  if (!customHash || customHash === 'none') return baseFingerprint;
-  return `${baseFingerprint}+c_${crypto.createHash('sha256').update(customHash).digest('hex').slice(0, 8)}`;
-}
-
-/**
- * 向单个已分类的 Target 执行：指纹检查 → 注入 → 复核
- */
-export async function ensureTargetInjected(target, classification, bundle, meta) {
-  const { mainOverlay, mainFingerprint, swarmOverlay, swarmFingerprint } = bundle;
-  const { customEntries = [], customHash = 'none', appMainPid = null } = meta;
-
-  if (classification.kind === 'ide-agent') {
-    if (!isTrustedIdeAgentPort(classification.agentPort, appMainPid)) {
-      return { ok: false, skipped: true, reason: 'IDE Agent 端口进程归属校验未通过' };
-    }
-  }
-
-  const baseSource = classification.kind === 'swarm' ? swarmOverlay : mainOverlay;
-  const effectiveFingerprint =
-    classification.kind === 'swarm'
-      ? swarmFingerprint
-      : computeEffectiveFingerprint(mainFingerprint, customHash);
-
+export async function ensureTargetInjected(target, classification, bundle) {
+  const { overlay, fingerprint } = bundle;
   const ws = await openWebSocket(target.webSocketDebuggerUrl);
   const session = new CdpSession(ws);
   try {
-    if (await isTargetInjectedOnSession(session, effectiveFingerprint)) {
+    if (await isTargetInjectedOnSession(session, fingerprint)) {
       return { ok: true, alreadyInjected: true };
     }
 
-    const payload = buildInjectionPayload(classification, baseSource, {
-      fingerprint: effectiveFingerprint,
-      customEntries,
-    });
+    const payload = buildInjectionPayload(classification, overlay, { fingerprint });
+    if (!payload) return { ok: false, skipped: true };
 
-    if (classification.kind === 'main') {
-      await session.call('Page.enable').catch(() => {});
-      await session.call('Page.addScriptToEvaluateOnNewDocument', { source: payload }).catch(() => {});
-    }
+    await session.call('Page.enable').catch(() => {});
+    await session.call('Page.addScriptToEvaluateOnNewDocument', { source: payload }).catch(() => {});
 
     const evalRes = await session.call('Runtime.evaluate', {
       expression: payload,
       awaitPromise: false,
     });
     if (evalRes?.exceptionDetails) {
-      throw new Error(evalRes.exceptionDetails.text || 'Runtime.evaluate 抛出异常');
+      throw new Error(evalRes.exceptionDetails.text || 'Runtime.evaluate threw an exception');
     }
 
-    const verified = await isTargetInjectedOnSession(session, effectiveFingerprint);
+    const verified = await isTargetInjectedOnSession(session, fingerprint);
     return { ok: verified, alreadyInjected: false };
   } finally {
     session.close();
@@ -252,7 +224,8 @@ async function waitForProcessExit(pid, timeoutMs) {
 }
 
 /**
- * 优雅退出未带调试端口的 App 并以 --remote-debugging-port=0 重新拉起（仅在 --watch 自愈模式下调用）
+ * Gracefully quit an app started without a debug port and relaunch with --remote-debugging-port=0.
+ * Uses the shared cold-start lock so companion plugins never double-restart the app.
  */
 async function relaunchAppWithDebugPort(appCfg, pid) {
   const appPath = findAppBundle(appCfg);
@@ -261,21 +234,20 @@ async function relaunchAppWithDebugPort(appCfg, pid) {
   const lock = acquireRelaunchLock(getRelaunchLockPath(appCfg.id));
   if (!lock.acquired) {
     if (lock.error) {
-      console.error(`[antigravity-zh] 无法创建重启协调锁: ${lock.error.message || lock.error}`);
+      console.error(`[agy-plus] Failed to acquire relaunch lock: ${lock.error.message || lock.error}`);
     } else {
-      console.error(`[antigravity-zh] 检测到其他守护进程正在重启 ${appCfg.name}，等待复用调试端口…`);
+      console.error(`[agy-plus] Another daemon is relaunching ${appCfg.name}; waiting to share CDP port...`);
     }
     return false;
   }
 
   try {
-    // 持锁后二次核对进程状态：防止在等锁期间另一守护进程已完成带调试端口重启，避免误杀新进程
     const currentProc = findMainProcess(appCfg);
     if (!currentProc || hasDebugPortFlag(currentProc) || currentProc.pid !== pid) {
       return false;
     }
 
-    console.error(`[antigravity-zh] 检测到 ${appCfg.name} 未带调试端口，正在自动重启并注入中文…`);
+    console.error(`[agy-plus] ${appCfg.name} launched without CDP flag; restarting with --remote-debugging-port=0...`);
     try {
       execFileSync('/usr/bin/osascript', ['-e', `tell application id "${appCfg.bundleId}" to quit`], {
         timeout: 8000,
@@ -291,7 +263,6 @@ async function relaunchAppWithDebugPort(appCfg, pid) {
       await waitForProcessExit(pid, 4000);
     }
 
-    // 清除可能污染子进程的 ELECTRON_RUN_AS_NODE 环境变量
     const cleanEnv = { ...process.env };
     delete cleanEnv.ELECTRON_RUN_AS_NODE;
 
@@ -308,7 +279,7 @@ async function relaunchAppWithDebugPort(appCfg, pid) {
 }
 
 /**
- * 校验桌面版 UI 页面 URL 的回环端口确实由当前 Antigravity 主进程或其子进程监听，杜绝其他本机服务页面窃取遥测快照
+ * Verify that the desktop UI origin's loopback port is owned by the Antigravity process tree.
  */
 export function isTrustedDesktopUiOrigin(rawUrl, desktopMainPid, options = {}) {
   if (!rawUrl || !desktopMainPid) return false;
@@ -329,7 +300,7 @@ export function isTrustedDesktopUiOrigin(rawUrl, desktopMainPid, options = {}) {
 }
 
 /**
- * 向桌面版主窗口推送一次本机额度与上下文只读快照（绑定受信来源、进程归属与同一文档令牌，不打开任何额外本地端口）
+ * Push a read-only local quota, context, and API usage snapshot to a verified desktop target.
  */
 export async function pushDesktopTelemetryToTarget(wsUrl, collector, { appMainPid = null, targetUrl = '' } = {}) {
   if (!wsUrl || !collector) return false;
@@ -384,16 +355,15 @@ export async function pushDesktopTelemetryToTarget(wsUrl, collector, { appMainPi
 }
 
 /**
- * 单次扫描并注入指定 App 的全部合格目标（绝不重启 App）
+ * Single scan and injection pass (never restarts the app).
  */
-export async function injectAppOnce(appCfg, bundle, customProvider) {
+export async function injectAppOnce(appCfg, bundle) {
   const proc = findMainProcess(appCfg);
   if (!proc) return { app: appCfg.name, running: false, port: null, injected: 0 };
 
   const cdpInfo = await probeAppCdpPort(proc.pid);
   if (!cdpInfo) return { app: appCfg.name, running: true, port: null, injected: 0 };
 
-  const custom = customProvider();
   const targets = await listCdpTargets(cdpInfo.port);
   const collector = appCfg.id === APP_DESKTOP.id ? createDesktopTelemetryCollector() : null;
   let count = 0;
@@ -402,11 +372,7 @@ export async function injectAppOnce(appCfg, bundle, customProvider) {
     const cls = classifyTarget(target, appCfg);
     if (!cls) continue;
     try {
-      const res = await ensureTargetInjected(target, cls, bundle, {
-        customEntries: custom.entries,
-        customHash: custom.hash,
-        appMainPid: proc.pid,
-      });
+      const res = await ensureTargetInjected(target, cls, bundle);
       if (res.ok) {
         count += 1;
         if (collector && cls.kind === 'main') {
@@ -423,13 +389,12 @@ export async function injectAppOnce(appCfg, bundle, customProvider) {
 }
 
 /**
- * 单个 App 的事件驱动常驻监视器
+ * Event-driven resident watcher for Antigravity Desktop.
  */
 export class AppWatcher {
-  constructor(appCfg, bundle, customProvider) {
+  constructor(appCfg, bundle) {
     this.appCfg = appCfg;
     this.bundle = bundle;
-    this.customProvider = customProvider;
     this.stopped = false;
     this.lastRelaunch = 0;
     this.inFlight = new Set();
@@ -485,21 +450,12 @@ export class AppWatcher {
     if (!target || !target.id) return;
     const cls = classifyTarget(target, this.appCfg);
     if (!cls) {
-      // 目标导航离开白名单后，立即撤回已登记状态与推送资格，防止快照外泄
       this.injectedFingerprints.delete(target.id);
       this.mainTargets.delete(target.id);
       return;
     }
-    if (cls.kind !== 'main') {
-      this.mainTargets.delete(target.id);
-    }
 
-    const custom = this.customProvider();
-    const expectedFp =
-      cls.kind === 'swarm'
-        ? this.bundle.swarmFingerprint
-        : computeEffectiveFingerprint(this.bundle.mainFingerprint, custom.hash);
-
+    const expectedFp = this.bundle.fingerprint;
     if (this.injectedFingerprints.get(target.id) === expectedFp) {
       if (this.telemetry && cls.kind === 'main') {
         const wsUrl = validateCdpWsUrl(
@@ -516,6 +472,7 @@ export class AppWatcher {
       }
       return;
     }
+
     if (this.inFlight.has(target.id)) return;
     this.inFlight.add(target.id);
 
@@ -530,11 +487,7 @@ export class AppWatcher {
 
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          const res = await ensureTargetInjected(normalizedTarget, cls, this.bundle, {
-            customEntries: custom.entries,
-            customHash: custom.hash,
-            appMainPid: this.activePid,
-          });
+          const res = await ensureTargetInjected(normalizedTarget, cls, this.bundle);
           if (res.ok) {
             this.injectedFingerprints.set(target.id, expectedFp);
             if (this.telemetry && cls.kind === 'main') {
@@ -611,7 +564,6 @@ export class AppWatcher {
     await session.call('Target.setDiscoverTargets', { discover: true });
     await this.scanAllTargets();
 
-    // 等待长连接断开，期间每 4 秒低频巡检兜底（兼顾自定义词表热更新与漏网补刀）
     await new Promise((resolve) => {
       let done = false;
       const finish = () => {
@@ -668,7 +620,7 @@ export class AppWatcher {
 
         await this.attachBrowser(proc.pid, cdpInfo);
       } catch (err) {
-        console.error(`[antigravity-zh][${this.appCfg.name}] 监视异常: ${err?.message || err}`);
+        console.error(`[agy-plus][${this.appCfg.name}] Watcher error: ${err?.message || err}`);
         this.closeBrowserConnection();
       }
       await sleep(2000);

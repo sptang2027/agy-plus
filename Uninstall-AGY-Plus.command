@@ -1,11 +1,11 @@
 #!/bin/bash
-# 双击运行即可卸载汉化（仅限 macOS）
+# Double-click to uninstall AGY Plus (macOS only)
 set -u
 cd "$(dirname "$0")" || exit 1
 
 echo
 echo "======================================"
-echo "  卸载 AntiGravity 中文汉化"
+echo "  AGY Plus · Uninstall (macOS)"
 echo "======================================"
 echo
 
@@ -15,9 +15,9 @@ if ./mac/uninstall.sh; then
   :
 else
   echo
-  echo "❌ 卸载失败，请把上面的错误信息截图反馈。"
+  echo "❌ Uninstall failed. Please share the output above."
 fi
 
 echo
-read -r -n 1 -s -p "按任意键关闭窗口…"
+read -r -n 1 -s -p "Press any key to close..."
 echo

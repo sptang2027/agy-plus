@@ -185,12 +185,21 @@ function createHudTestEnv({ protocol = 'http:', pathname = '/c/conv-abc-123' } =
     }
     querySelectorAll(sel) {
       const out = [];
+      const attrPairs = /^(?:\[[a-z0-9_-]+(?:="[^"]*")?\])+$/i.test(sel)
+        ? [...sel.matchAll(/\[([a-z0-9_-]+)(?:="([^"]*)")?\]/gi)].map((m) => [m[1], m[2]])
+        : null;
       const walk = (n) => {
         for (const c of n.children) {
           if (sel === '.agy-composer-footer' && c.classList.contains('agy-composer-footer')) out.push(c);
-          if (sel === 'button' && c.tagName === 'BUTTON') out.push(c);
-          if (sel.includes('data-ag-hud-host') && c.getAttribute('data-ag-hud-host') === '1') out.push(c);
-          if (sel.includes('data-ag-hud-overlay') && c.getAttribute('data-ag-hud-overlay') === '1') out.push(c);
+          else if (sel === 'button' && c.tagName === 'BUTTON') out.push(c);
+          else if (
+            attrPairs &&
+            attrPairs.every(([attr, val]) =>
+              val === undefined ? c.getAttribute(attr) !== null : c.getAttribute(attr) === val
+            )
+          ) {
+            out.push(c);
+          }
           walk(c);
         }
       };
@@ -293,10 +302,14 @@ test('样稿 C 液态玻璃极简岛：挂载、读取会话上下文、75%/90% 
     });
     hud.start();
 
-    // 1. 挂载到输入框底栏右侧按钮组最前面
+    // 1. 挂载到输入框底栏右侧按钮组最前面并携带跨插件协议标记
     assert.equal(env.rightGroup.children.length, 2);
     const hostEl = env.rightGroup.children[0];
     assert.equal(hostEl.getAttribute('data-ag-hud-host'), '1');
+    assert.equal(hostEl.getAttribute('data-agy-plus-own'), '1');
+    assert.equal(hostEl.getAttribute('data-agent-dock-id'), 'hud');
+    assert.equal(hostEl.getAttribute('data-agent-self-drag'), '1');
+    assert.equal(hostEl.getAttribute('data-ag-zh-ui'), '1');
 
     // 2. 读取页面上下文（会话 ID + 模型名）
     const ctx = hud.readPageContext();
@@ -483,9 +496,9 @@ test('样稿 C 守卫：有草稿绝不覆盖、跨会话旧快照不串扰、�
 test('AppWatcher 守卫：桌面目标导航到白名单外时立即撤回 mainTargets 推送资格，并校验来源进程归属', async () => {
   const { AppWatcher, isTrustedDesktopUiOrigin } = await import('../src/daemon/cdp-client.mjs');
   const { APP_DESKTOP } = await import('../src/daemon/apps.mjs');
-  const watcher = new AppWatcher(APP_DESKTOP, { mainFingerprint: 'fp', swarmFingerprint: 'sfp' }, () => ({ entries: [], hash: 'h' }));
+  const watcher = new AppWatcher(APP_DESKTOP, { fingerprint: 'fp', overlay: '' });
   watcher.activePort = 9222;
-  watcher.injectedFingerprints.set('t-1', 'fp:h');
+  watcher.injectedFingerprints.set('t-1', 'fp');
   watcher.mainTargets.set('t-1', { wsUrl: 'ws://127.0.0.1:9222/devtools/page/t-1', url: 'https://127.0.0.1:54534/' });
 
   await watcher.handleTarget({ id: 't-1', type: 'page', url: 'https://evil.example/phish' });
@@ -784,6 +797,54 @@ test('API Key 模式看板与纯点击零晃动交互：悬停不弹出、点击
     // 6. 再次点击胶囊关闭面板
     pillBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
     assert.equal(pop.classList.contains('is-open'), false);
+  } finally {
+    hud?.cleanup();
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.location = prevLocation;
+  }
+});
+
+test('hud.js 运行期挂载仅清理自有 data-agy-plus-own="1" 节点，不误删外部/无归属标记节点', () => {
+  const env = createHudTestEnv();
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevLocation = globalThis.location;
+
+  globalThis.window = env.win;
+  globalThis.document = env.doc;
+  globalThis.location = env.location;
+
+  let hud = null;
+  try {
+    // 预埋无 data-agy-plus-own="1" 的外部/遗留节点，以及带 data-agy-plus-own="1" 的旧自有残留节点
+    const foreignHost = env.doc.createElement('div');
+    foreignHost.setAttribute('data-ag-hud-host', '1');
+    env.rightGroup.appendChild(foreignHost);
+
+    const foreignOverlay = env.doc.createElement('div');
+    foreignOverlay.setAttribute('data-ag-hud-overlay', '1');
+    env.body.appendChild(foreignOverlay);
+
+    const staleOwnHost = env.doc.createElement('div');
+    staleOwnHost.setAttribute('data-agy-plus-own', '1');
+    staleOwnHost.setAttribute('data-ag-hud-host', '1');
+    env.rightGroup.appendChild(staleOwnHost);
+
+    const staleOwnOverlay = env.doc.createElement('div');
+    staleOwnOverlay.setAttribute('data-agy-plus-own', '1');
+    staleOwnOverlay.setAttribute('data-ag-hud-overlay', '1');
+    env.body.appendChild(staleOwnOverlay);
+
+    hud = createDesktopHudController({ detectDarkTheme: () => false, getLang: () => 'zh', isEnabled: true });
+    hud.start();
+
+    assert.equal(staleOwnHost.isConnected, false, 'Stale own host must be cleaned');
+    assert.equal(staleOwnOverlay.isConnected, false, 'Stale own overlay must be cleaned');
+    assert.equal(foreignHost.isConnected, true, 'Non-owned host must not be removed during HUD runtime');
+    assert.equal(foreignOverlay.isConnected, true, 'Non-owned overlay must not be removed during HUD runtime');
+    assert.equal(env.doc.querySelectorAll('[data-agy-plus-own="1"][data-ag-hud-host="1"]').length, 1);
+    assert.equal(env.doc.querySelectorAll('[data-agy-plus-own="1"][data-ag-hud-overlay="1"]').length, 1);
   } finally {
     hud?.cleanup();
     globalThis.window = prevWindow;

@@ -1,13 +1,11 @@
 # CLAUDE.md
 
-本项目 **AGY Plus（`sptang2027/agy-plus`）** 是 macOS 上 Google Antigravity 2.0 (AGY) 的零改包增强插件（中英文实时汉化 + 模型额度与上下文监测 + AI 长文零遮挡逐段/语音批注）。Agent 安装与开发维护指南见 [AGENTS.md](./AGENTS.md)，请按其中的步骤执行。
+**AGY Plus** (`sptang2027/agy-plus`) is a zero-dependency, zero-patch macOS monitor for Google Antigravity 2.0 Desktop: dual-ring quota & context HUD, Google AI Studio API spend/budget tracking, smart `/compact` reminders, 4 standalone themes (Apollo / Mint / Sky / Glass), and Auto / 中文 / EN switching.
 
-要点速览：
+Follow [AGENTS.md](./AGENTS.md) for installation, maintenance, and verification:
 
-1. 仅支持 macOS（`uname -s` 必须是 `Darwin`），纯 Node.js 22+ 零依赖，支持 `Antigravity.app`（含 Swarm 面板）与 `Antigravity IDE.app`
-2. `git clone` 后执行 `./mac/install.sh`，**不需要 sudo**
-3. **不修改 App 文件**：靠后台事件驱动 CDP 守护进程注入中文；冷启动时 App 会自动带调试端口重启一次（约 3~10 秒），**属正常现象，不要重复执行，并在安装前提前告知用户**
-4. 成功标志：输出含 `✅ 汉化服务已启动` 且退出码为 0；可用 `node mac/bin/antigravity-zh-patch.js --status` 只读查看状态
-5. 词库与源码位于 `src/`，按改动范围分级校验（详见 `AGENTS.md` 第 7 节）：纯补词（L1）只跑 `node tools/lint-dict.mjs && node tools/build.mjs && node --test tests/dict-and-build.test.mjs`；单模块小改（L2）只跑构建与对应单测；仅跨模块新功能/发版（L3）才跑全量 `tests/*.test.mjs` 与代码审查
-6. **永久翻译口径**：无论用户截图里是否包含，模型名称、产品/套餐名、skill 名、技术缩写（Token/MCP/URL/CLI）、开屏问候语、用户输入与代码块一律自动忽略、保持英文不翻
-7. **新增功能前置调研**：开发任何新功能前，先在 GitHub 检索成熟开源案例并评估可借鉴方案（遵守零外部依赖与许可证要求），确认方向后再开发
+1. **macOS only** (`uname -s` == `Darwin`), Node.js 22+ (22.13+ recommended for `node:sqlite`), zero external dependencies.
+2. Install via `./mac/install.sh` — **never use `sudo`** and **never modify `/Applications/Antigravity.app`**.
+3. Cold launch restarts Antigravity once within 3–10s to attach loopback CDP (`--remote-debugging-port=0`); warn users before installing from inside Antigravity.
+4. LaunchAgent label is `com.sptang.agy-plus`; read-only status check: `node mac/bin/agy-plus.js --status`.
+5. Verify changes with: `node tools/build.mjs && node tools/build.mjs --check && node --test --test-timeout=30000 tests/*.test.mjs`.

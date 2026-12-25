@@ -1,10 +1,10 @@
 /**
- * 跨进程冷启动防重拉协调锁（与 agent-finder 共享同一锁协议），
- * 确保同时运行 AGY Plus 与 agent-finder 时绝不会并发重启同一款 App。
+ * Cross-process cold-start relaunch coordination lock (shared across AGY Plus, agy-zh, agent-finder, agent-mark).
+ * Ensures multiple companion daemons never concurrently restart the same Antigravity app.
  *
- * 设计要点：
- * - 默认 TTL 为 45 秒（大于 osascript + 双段退出等待的 21 秒上限 + 启动缓冲）
- * - 回收过期/僵尸锁时通过原子目录互斥锁（`${lockPath}.reap`）二次校验，彻底消除 TOCTOU 竞态
+ * Lock path contract: `${os.tmpdir()}/antigravity-cdp-relaunch-${appId}.lock`
+ * - Default TTL is 45s (larger than the 21s max quit wait + launch buffer).
+ * - Stale/zombie lock reaping is serialized with an atomic `${lockPath}.reap` directory lock to avoid TOCTOU races.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -47,7 +47,6 @@ function readLockInfo(lockPath) {
 function isLockStale(lockPath, now, ttlMs, isPidAliveFn = isPidAlive) {
   const existing = readLockInfo(lockPath);
   if (existing) {
-    // 另一进程可能在当前读取 now 之后才写入更大的 ts，此时时间差为负，必须视为有效持锁而非过期
     const withinTtl = now - existing.ts < ttlMs;
     return { stale: !withinTtl || !isPidAliveFn(existing.pid), holder: existing };
   }
@@ -92,7 +91,6 @@ export function acquireRelaunchLock(
     return { acquired: false, lockPath, holder: initial.holder };
   }
 
-  // 通过原子目录锁串行化过期锁回收，杜绝双进程同时 unlink 新建的锁文件
   const reaperDir = `${lockPath}.reap`;
   let reaperAcquired = false;
   try {
@@ -100,7 +98,6 @@ export function acquireRelaunchLock(
     reaperAcquired = true;
   } catch (err) {
     if (err?.code === 'EEXIST') {
-      // 如果回收锁本身已严重过期（如进程崩溃残留），仅清理超过 TTL 的僵尸目录
       try {
         const stat = fs.statSync(reaperDir);
         if (now - stat.mtimeMs >= effectiveTtl) {

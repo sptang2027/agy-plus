@@ -1,35 +1,37 @@
 #!/bin/zsh
-# AntiGravity 2.0 中文汉化 · macOS 卸载脚本
+if [ -z "${ZSH_VERSION:-}" ]; then exec /bin/zsh "$0" "$@"; fi
+# AGY Plus · macOS uninstaller (removes only com.sptang.agy-plus; never touches other plugins)
 set -euo pipefail
 
 ROOT="${0:A:h}"
-
-LABEL="com.a1412.antigravity.zhpatch"
+REPO_ROOT="${ROOT:h}"
+LABEL="com.sptang.agy-plus"
 DEST_PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
 launchctl bootout "gui/$(id -u)" "$DEST_PLIST" 2>/dev/null || true
 rm -f "$DEST_PLIST"
 
-
-APP_DIR="/Applications/Antigravity.app"
-[[ -d "$APP_DIR" ]] || APP_DIR="$HOME/Applications/Antigravity.app"
-
-# 迁移还原：若 App 曾被旧版（改文件方案）打过启动补丁，这里还原成原厂文件。
-# 自愈方案不修改 App，正常情况下无需还原；此分支仅为老用户兜底。
-PATCHER="$ROOT/patch/patch-asar.js"
-if [[ -f "$PATCHER" ]] && command -v node >/dev/null 2>&1 && \
-   AG_APP_PATH="$APP_DIR" node "$PATCHER" --check >/dev/null 2>&1; then
-  if pgrep -f "/Antigravity.app/Contents/MacOS/Antigravity" >/dev/null 2>&1; then
-    echo "→ 先退出 Antigravity 以还原旧补丁…"
-    /usr/bin/osascript -e 'quit application "Antigravity"' 2>/dev/null || true
-    for _i in 1 2 3 4 5 6 7 8 9 10; do
-      pgrep -f "/Antigravity.app/Contents/MacOS/Antigravity" >/dev/null 2>&1 || break
-      sleep 1
+# Also clean up legacy com.a1412.antigravity.zhpatch ONLY when its ProgramArguments executes THIS repo's exact legacy entry script.
+LEGACY_LABEL="com.a1412.antigravity.zhpatch"
+LEGACY_PLIST="$HOME/Library/LaunchAgents/$LEGACY_LABEL.plist"
+if [[ -f "$LEGACY_PLIST" ]]; then
+  NODE_BIN="$(command -v node || true)"
+  if [[ -z "$NODE_BIN" ]]; then
+    for _c in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node" "$HOME/.local/bin/node"; do
+      if [[ -x "$_c" ]]; then NODE_BIN="$_c"; break; fi
     done
   fi
-  AG_APP_PATH="$APP_DIR" node "$PATCHER" --restore 2>/dev/null || true
+  if [[ -z "$NODE_BIN" ]]; then
+    _nvm_bin=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | sort -V | tail -1 || true)
+    [[ -n "$_nvm_bin" ]] && NODE_BIN="$_nvm_bin"
+  fi
+  if [[ -n "$NODE_BIN" ]] && plutil -convert json -o - "$LEGACY_PLIST" 2>/dev/null | "$NODE_BIN" "$REPO_ROOT/src/daemon/legacy-migration.mjs" --check-stdin "$REPO_ROOT" 2>/dev/null; then
+    launchctl bootout "gui/$(id -u)" "$LEGACY_PLIST" 2>/dev/null || true
+    rm -f "$LEGACY_PLIST"
+    echo "✅ Also removed legacy LaunchAgent ($LEGACY_LABEL) owned by this repository."
+  fi
 fi
 
-echo "✅ 已停止汉化服务、移除开机自启。"
-echo "   自愈方案不修改 App 文件；若曾用旧版打过补丁，已一并还原成原厂。"
-echo "   重新安装：双击「一键汉化.command」"
+echo "✅ Stopped AGY Plus daemon and removed LaunchAgent ($LABEL)."
+echo "   Antigravity.app was never modified; other plugins (agy-zh / agent-finder / agent-mark) were left untouched."
+echo "   To reinstall: ./mac/install.sh (or double-click Install-AGY-Plus.command)"

@@ -6,6 +6,7 @@
  */
 
 export function createDesktopHudController({ detectDarkTheme, getLang, getUiTheme, isEnabled, onAnchorChange, onThemeChange, onMaintenanceTick }) {
+  const OWN_ATTR = 'data-agy-plus-own';
   const HOST_ATTR = 'data-ag-hud-host';
   const OVERLAY_ATTR = 'data-ag-hud-overlay';
   const NON_MAIN_COMPOSER_SELECTOR =
@@ -1487,6 +1488,14 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
     `;
   }
 
+  function localizeResetText(text, isZh) {
+    if (!text) return '--';
+    if (isZh) return text;
+    if (text === '满额') return 'Full';
+    if (text === '即将重置') return 'Resetting';
+    return text;
+  }
+
   function renderCompactSubscriptionPools(quota, isZh) {
     const pools = Array.isArray(quota.pools) ? quota.pools : [];
     if (!pools.length || quota.status === 'paygo') return '';
@@ -1499,7 +1508,8 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
         }
         if (p.weekly) {
           const t7 = quotaToneOf(p.weekly.pct);
-          const resetHint = p.weekly.pct === 0 && p.weekly.resetText && p.weekly.resetText !== '--' ? ` (${escapeHtml(p.weekly.resetText)})` : '';
+          const resetVal = localizeResetText(p.weekly.resetText, isZh);
+          const resetHint = p.weekly.pct === 0 && resetVal && resetVal !== '--' ? ` (${escapeHtml(resetVal)})` : '';
           parts.push(`<span style="color:var(--tone-${t7});font-weight:600;">${isZh ? '周' : 'Wk'} ${p.weekly.pct}%${resetHint}</span>`);
         }
         return `
@@ -1607,7 +1617,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
                 rows.push(`
                   <div class="bucket-row">
                     <div class="bucket-meta">
-                      <span class="lbl">${isZh ? '5h 额度' : '5h'} · ${escapeHtml(p.fiveHour.resetText || '--')}</span>
+                      <span class="lbl">${isZh ? '5h 额度' : '5h'} · ${escapeHtml(localizeResetText(p.fiveHour.resetText, isZh))}</span>
                       <span class="val" style="color:var(--tone-${t5});">${p.fiveHour.pct}%</span>
                     </div>
                     <div class="bar-track"><div class="bar-fill" style="width:${p.fiveHour.pct}%;background:var(--tone-${t5});"></div></div>
@@ -1619,7 +1629,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
                 rows.push(`
                   <div class="bucket-row">
                     <div class="bucket-meta">
-                      <span class="lbl">${isZh ? '每周额度' : 'Weekly'} · ${escapeHtml(p.weekly.resetText || '--')}</span>
+                      <span class="lbl">${isZh ? '每周额度' : 'Weekly'} · ${escapeHtml(localizeResetText(p.weekly.resetText, isZh))}</span>
                       <span class="val" style="color:var(--tone-${t7});">${p.weekly.pct}%</span>
                     </div>
                     <div class="bar-track"><div class="bar-fill" style="width:${p.weekly.pct}%;background:var(--tone-${t7});"></div></div>
@@ -1982,11 +1992,11 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
       pillBtn.classList.toggle('is-budget-crit', isBudgetCrit);
       pillBtn.title = isApiMode
         ? (isZh
-            ? '左环：当前上下文占比｜右环：今日 Google AI Studio API 预估花费（点击查看详情）'
-            : "Left: Context usage | Right: Today's Google AI Studio API est. spend (click for details)")
+            ? '左环：当前上下文占比｜右环：今日 Google AI Studio API 预估花费（点击查看详情｜右键切换外观与语言｜横向拖动换位）'
+            : "Left: Context usage | Right: Today's Google AI Studio API est. spend (Click for details | Right-click for theme & language | Drag horizontally to reorder)")
         : (isZh
-            ? '左环：当前上下文占比｜右环：谷歌剩余额度（点击查看详情）'
-            : 'Left: Context usage | Right: Google quota (click for details)');
+            ? '左环：当前上下文占比｜右环：谷歌剩余额度（点击查看详情｜右键切换外观与语言｜横向拖动换位）'
+            : 'Left: Context usage | Right: Google quota (Click for details | Right-click for theme & language | Drag horizontally to reorder)');
 
       const ctxPulse = ctxPct != null && ctxPct >= 75 ? 'ring-pulse' : '';
       pillBtn.innerHTML = `
@@ -2008,10 +2018,11 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
 
   function ensureOverlayHost() {
     if (overlayHost?.isConnected) return;
-    document.querySelectorAll(`[${OVERLAY_ATTR}="1"]`).forEach((n) => n.remove());
+    document.querySelectorAll(`[${OWN_ATTR}="1"][${OVERLAY_ATTR}="1"]`).forEach((n) => n.remove());
     overlayHost = document.createElement('div');
-    overlayHost.setAttribute('data-ag-zh-ui', '1');
+    overlayHost.setAttribute(OWN_ATTR, '1');
     overlayHost.setAttribute(OVERLAY_ATTR, '1');
+    overlayHost.setAttribute('data-ag-zh-ui', '1');
     overlayHost.setAttribute('translate', 'no');
     overlayShadow = overlayHost.attachShadow({ mode: 'open' });
     overlayShadow.innerHTML = `
@@ -2047,12 +2058,15 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
     }
 
     currentFooter = footer;
-    document.querySelectorAll(`[${HOST_ATTR}="1"]`).forEach((n) => n.remove());
+    document.querySelectorAll(`[${OWN_ATTR}="1"][${HOST_ATTR}="1"]`).forEach((n) => n.remove());
     ensureOverlayHost();
 
     hostEl = document.createElement('div');
-    hostEl.setAttribute('data-ag-zh-ui', '1');
+    hostEl.setAttribute(OWN_ATTR, '1');
     hostEl.setAttribute(HOST_ATTR, '1');
+    hostEl.setAttribute('data-agent-dock-id', 'hud');
+    hostEl.setAttribute('data-agent-self-drag', '1');
+    hostEl.setAttribute('data-ag-zh-ui', '1');
     hostEl.setAttribute('translate', 'no');
     hostEl.style.display = enabled ? 'inline-flex' : 'none';
     hostEl.style.alignItems = 'center';

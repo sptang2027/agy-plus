@@ -4,11 +4,11 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.a1412.antigravity.zhpatch</string>
+  <string>com.sptang.agy-plus</string>
   <key>ProgramArguments</key>
   <array>
     <string>__NODE_BIN__</string>
-    <string>__PATCH_SCRIPT__</string>
+    <string>__AGY_PLUS_SCRIPT__</string>
     <string>--watch</string>
   </array>
   <key>RunAtLoad</key>
@@ -16,8 +16,8 @@
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>__LOG_DIR__/zhpatch.log</string>
+  <string>__LOG_DIR__/agy-plus.out.log</string>
   <key>StandardErrorPath</key>
-  <string>__LOG_DIR__/zhpatch.err.log</string>
+  <string>__LOG_DIR__/agy-plus.err.log</string>
 </dict>
 </plist>
