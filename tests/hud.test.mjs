@@ -157,6 +157,11 @@ function createHudTestEnv({ protocol = 'http:', pathname = '/c/conv-abc-123' } =
                   fillBtn.setAttribute('data-action', 'fill');
                   toast._buttons.push(fillBtn);
                 }
+                if (html.includes('data-action="pass-on"')) {
+                  const passOnBtn = new FakeEl('button');
+                  passOnBtn.setAttribute('data-action', 'pass-on');
+                  toast._buttons.push(passOnBtn);
+                }
                 if (html.includes('data-action="dismiss"')) {
                   const dismissBtn = new FakeEl('button');
                   dismissBtn.setAttribute('data-action', 'dismiss');
@@ -912,5 +917,98 @@ test('hud.js 左右键防误触：过滤 Ctrl+左键、响应点击抑制并在�
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
     globalThis.location = prevLocation;
+  }
+});
+
+test('Pass On 方向 A 联动：未安装完全隐藏，已安装时 75%/90% 均显示并安全填入换新窗话术', () => {
+  const env = createHudTestEnv();
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevLocation = globalThis.location;
+  const prevInputEvent = globalThis.InputEvent;
+  const prevHTMLTextArea = globalThis.HTMLTextAreaElement;
+
+  globalThis.window = env.win;
+  globalThis.document = env.doc;
+  globalThis.location = env.location;
+  globalThis.InputEvent = class FakeInputEvent {
+    constructor(type, init) {
+      this.type = type;
+      Object.assign(this, init);
+    }
+  };
+  globalThis.HTMLTextAreaElement = { prototype: {} };
+
+  let hud = null;
+  try {
+    hud = createDesktopHudController({ detectDarkTheme: () => false, getLang: () => 'zh', isEnabled: true });
+    hud.start();
+
+    const makeSnap = ({ pct = 78, level = 'warn', passOnInstalled = false } = {}) => ({
+      version: 1,
+      updatedAtMs: Date.now(),
+      conversationId: 'conv-abc-123',
+      isGenerating: false,
+      passOnInstalled,
+      context: {
+        status: 'ready',
+        usedTokens: 156000,
+        maxTokens: 200000,
+        usagePct: pct,
+        modelName: 'Gemini 4 Neon',
+        tokens: { uncachedIn: 20000, cachedIn: 130000, output: 4000, thinking: 2000 },
+        cacheHitRatePct: 86,
+        lastActivityMs: Date.now(),
+        justCompacted: false,
+        compactAdvice: { level, shouldNotify: true },
+      },
+      quota: { status: 'ready', stale: false, updatedAtMs: Date.now(), headlinePct: 80, activePoolId: 'gemini', pools: [] },
+    });
+
+    const overlayHost = env.doc.querySelectorAll('[data-ag-hud-overlay="1"]')[0];
+    const toast = overlayHost.shadowRoot.querySelector('.toast');
+
+    // 1. 未安装 Pass On：完全隐藏入口与加宽样式
+    hud.update(makeSnap({ pct: 78, level: 'warn', passOnInstalled: false }));
+    assert.equal(toast.classList.contains('is-open'), true);
+    assert.equal(toast.classList.contains('has-pass-on'), false);
+    assert.equal(toast.querySelector('[data-action="pass-on"]'), null);
+
+    // 2. 已安装 Pass On（75% warn）：显示双按钮且点击写入「换个新窗继续」（不自动发送）
+    hud.update(makeSnap({ pct: 78, level: 'warn', passOnInstalled: true }));
+    assert.equal(toast.classList.contains('has-pass-on'), true);
+    const passOnBtn = toast.querySelector('[data-action="pass-on"]');
+    assert.ok(passOnBtn);
+    assert.match(toast.innerHTML, /用 Pass On 换新窗/);
+    passOnBtn.onclick({ stopPropagation() {} });
+    assert.equal(env.textarea.value, '换个新窗继续');
+    assert.equal(env.textarea.focused, true);
+
+    // 3. 已有草稿时绝不覆盖
+    env.textarea.value = '还没发完的草稿';
+    hud.update(makeSnap({ pct: 92, level: 'critical', passOnInstalled: true }));
+    assert.equal(toast.classList.contains('is-open'), true);
+    const critPassOnBtn = toast.querySelector('[data-action="pass-on"]');
+    assert.ok(critPassOnBtn);
+    critPassOnBtn.onclick({ stopPropagation() {} });
+    assert.equal(env.textarea.value, '还没发完的草稿');
+
+    // 4. 英文模式使用英文触发短语
+    hud.setLang('en');
+    env.textarea.value = '';
+    toast.querySelector('[data-action="pass-on"]').onclick({ stopPropagation() {} });
+    assert.equal(env.textarea.value, 'start a fresh window and continue');
+
+    // 5. 卸载/禁用后立即隐藏
+    hud.update(makeSnap({ pct: 92, level: 'critical', passOnInstalled: false }));
+    assert.equal(toast.classList.contains('has-pass-on'), false);
+    assert.equal(toast.querySelector('[data-action="pass-on"]'), null);
+  } finally {
+    hud?.cleanup();
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.location = prevLocation;
+    globalThis.InputEvent = prevInputEvent;
+    globalThis.HTMLTextAreaElement = prevHTMLTextArea;
   }
 });

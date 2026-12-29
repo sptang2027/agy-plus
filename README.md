@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | **Dual-Ring Context &amp; Quota HUD** | Hard to see current context usage and 5-hour / weekly remaining model quotas at a glance | Compact dual-ring pill anchored cleanly in the Antigravity Desktop composer bar; click to expand a steady two-column overview (no hover jitter) showing used/max tokens, uncached/cached/output/thinking breakdown, cache hit rate, idle cache warmth, and per-pool 5h / weekly reset countdowns |
 | **Google AI Studio API Spend &amp; Budget** | Switching to a local Gemini API Key (BYOK) hides per-token cost and budget burn | Automatically detects local Gemini API Key mode (`isUsingLocalGeminiApiKey`) and switches the right ring to live **today's estimated USD spend**; calculates per-chat / today / monthly cost offline from local SQLite using public Gemini rates (with implicit cache discounts &amp; long-context tiers), links directly to Google AI Studio Spend Cap, and adds local red budget alerts |
-| **Smart `/compact` Reminders** | Long chats silently hit context limits, degrading reasoning and wasting quota | Non-intrusive toast at **75%** (gentle) and **90%** (critical) only when idle; **one-click inserts `/compact`** into the composer without auto-sending and never overwrites an existing unsent draft |
+| **Smart `/compact` &amp; Pass On Reminders** | Long chats silently hit context limits, degrading reasoning and wasting quota | Non-intrusive toast at **75%** (gentle) and **90%** (critical) only when idle; **one-click inserts `/compact`** into the composer without auto-sending and never overwrites an existing unsent draft. When [**Pass On**](https://github.com/sptang2027/pass-on) is installed locally, automatically reveals a secondary **Relay with Pass On** button to hand off smoothly into a fresh window (stays completely hidden if Pass On is not installed) |
 | **4 Standalone Themes &amp; Language Switcher** | Zero dependency on any other plugin; ready out of the box worldwide | Right-click the dual-ring pill to switch **Apollo / Mint / Sky / System** themes (light/dark adaptive, persisted in `agyPlusUiThemeV1` and synced across tabs) and language (**Auto / 中文 / EN**, auto-following page/browser locale) |
 | **Shared Bottom-Bar Drag &amp; Coexistence** | Multiple composer widgets colliding or restarting Antigravity twice | Fixed bottom-bar dock with smooth horizontal drag-to-reorder and FLIP settle animation; syncs sibling order across `agy-plus`, `agy-zh`, `agent-finder`, and `agent-mark` via `agentDockOrderV1` + `agent-dock:sync` and shares the cold-start relaunch lock |
 
@@ -161,12 +161,13 @@ All tools below are independent repositories that work standalone or seamlessly 
 
 | Tool | Purpose |
 | --- | --- |
-| **agy-plus** *(this repo)* | Quota &amp; context dual-ring monitor, Google AI Studio API spend/budget tracker, and 75%/90% `/compact` reminders |
+| **agy-plus** *(this repo)* | Quota &amp; context dual-ring monitor, Google AI Studio API spend/budget tracker, and 75%/90% `/compact` + Pass On handoff reminders |
 | [**agy-zh**](https://github.com/sptang2027/agy-zh) | Real-time lossless Chinese UI localization for Antigravity Desktop &amp; IDE (split out from AGY Plus) |
 | [**agent-mark**](https://github.com/sptang2027/agent-mark) | Non-blocking paragraph/selection &amp; native voice annotations with image attachments (split out from AGY Plus) |
 | [**agent-finder**](https://github.com/sptang2027/agent-finder) | Edge-reveal fisheye timeline, pre-compact history recovery, and cross-conversation project search |
 | [**agy-region-unblock**](https://github.com/sptang2027/agy-region-unblock) | Antigravity region unblock (`403`/`400`) and TUN-free smart proxy routing |
 | [**seen-it**](https://github.com/sptang2027/seen-it) | Local media &amp; link memory for coding agents to avoid re-reading and save tokens |
+| [**pass-on**](https://github.com/sptang2027/pass-on) | Hot session handoff into fresh windows &amp; cross-project working memory (integrates directly with AGY Plus 75%/90% alerts &amp; Seen It pointers) |
 
 ## Acknowledgments &amp; License
 

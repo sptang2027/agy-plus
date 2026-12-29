@@ -7,7 +7,7 @@ import test from 'node:test';
 import { createApiUsageCollector, estimateGeminiApiCostUsd, parseApiUsageRow, resolveGeminiModelRates } from '../src/daemon/telemetry-api-usage.mjs';
 import { createQuotaFetcher, formatResetCountdown, normalizeQuotaGroups, resolveDaemonCredentialFromDir } from '../src/daemon/telemetry-quota.mjs';
 import { createContextReader, evaluateCompactAdvice, parseGenMetadataRow, parseProtoFields } from '../src/daemon/telemetry-context.mjs';
-import { createDesktopTelemetryCollector } from '../src/daemon/telemetry.mjs';
+import { createDesktopTelemetryCollector, isPassOnPluginInstalled } from '../src/daemon/telemetry.mjs';
 
 const require = createRequire(import.meta.url);
 let DatabaseSync = null;
@@ -417,10 +417,11 @@ test('collects the JSON contract and independently isolates a broken SQLite or q
     apiUsage: { conversationsDir: dir, budgetPath: join(dir, 'budget.json'), now: () => NOW },
     quota: { ttlMs: 0, now: () => NOW, run: async file => file === '/bin/ps' ? localProcess(`--csrf_token=${SECRET} --http_port=5123`) : lsofListen(5123),
       fetch: async () => fakeResponse({ groups: GROUPS, csrfToken: SECRET }) },
+    passOnConfigDir: join(dir, 'no-gemini-config'),
   });
   const snapshot = await collect({ conversationId: 'thread', activeModelName: 'Gemini 4 Neon' });
   assert.deepEqual(snapshot, {
-    version: 1, updatedAtMs: snapshot.updatedAtMs, conversationId: 'thread', isGenerating: true,
+    version: 1, updatedAtMs: snapshot.updatedAtMs, conversationId: 'thread', isGenerating: true, passOnInstalled: false,
     context: {
       status: 'ready', usedTokens: 750, maxTokens: 1000, usagePct: 75, modelName: 'Gemini 4 Neon',
       tokens: { uncachedIn: 300, cachedIn: 450, output: 25, thinking: 10 }, cacheHitRatePct: 60,
@@ -906,4 +907,31 @@ test('Google AI Studio API 边界守卫：已删大对话按日聚合压缩、�
   const withCorrupt = collector({ conversationId: 'conv-no-ts', usingLocalApiKey: true });
   assert.equal(withCorrupt.incomplete, true);
   assert.equal(withCorrupt.readFailures, 1);
+});
+
+test('isPassOnPluginInstalled 准确识别安装、禁用与损坏状态', (t) => {
+  const configDir = tempDir(t);
+  assert.equal(isPassOnPluginInstalled({ configDir }), false);
+
+  const pluginDir = join(configDir, 'plugins', 'pass-on');
+  mkdirSync(pluginDir, { recursive: true });
+  const manifestPath = join(pluginDir, 'plugin.json');
+
+  writeFileSync(manifestPath, '{broken json');
+  assert.equal(isPassOnPluginInstalled({ configDir }), false);
+
+  writeFileSync(manifestPath, JSON.stringify({ name: 'other-plugin' }));
+  assert.equal(isPassOnPluginInstalled({ configDir }), false);
+
+  writeFileSync(manifestPath, JSON.stringify({ name: 'pass-on', disabled: true }));
+  assert.equal(isPassOnPluginInstalled({ configDir }), false);
+
+  writeFileSync(manifestPath, JSON.stringify({ name: 'pass-on' }));
+  assert.equal(isPassOnPluginInstalled({ configDir }), true);
+
+  writeFileSync(join(configDir, 'config.json'), JSON.stringify({ plugins: { 'pass-on': { enabled: false } } }));
+  assert.equal(isPassOnPluginInstalled({ configDir }), false);
+
+  writeFileSync(join(configDir, 'config.json'), JSON.stringify({ plugins: { 'pass-on': { enabled: true } } }));
+  assert.equal(isPassOnPluginInstalled({ configDir }), true);
 });

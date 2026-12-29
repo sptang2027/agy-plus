@@ -52,6 +52,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
   // 每个会话独立的压缩提醒忽略级别：Map<convKey, 'warn' | 'critical'>
   const dismissedLevels = new Map();
   let fillFeedbackTimer = null;
+  let fillFeedbackTarget = null;
   let fillFeedbackText = '';
 
   function isDesktopTopWindow() {
@@ -1065,6 +1066,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
         padding: 11px 12px;
         border-radius: 14px;
       }
+      .toast.has-pass-on { width: 306px; }
       .toast.tone-warn { border-color: rgba(217, 119, 6, 0.45); }
       .root.is-dark .toast.tone-warn { border-color: rgba(251, 191, 36, 0.40); }
       .toast.tone-crit { border-color: rgba(220, 38, 38, 0.50); }
@@ -1110,8 +1112,19 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
         justify-content: space-between;
         gap: 8px;
       }
+      .toast-actions.has-pass-on {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+      }
+      .toast-btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: stretch;
+        gap: 6px;
+      }
       .toast-primary {
-        border: none;
+        border: 1px solid transparent;
         border-radius: 8px;
         padding: 5px 10px;
         font-size: 11px;
@@ -1121,6 +1134,28 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
         transition: opacity 0.16s ease;
       }
       .toast-primary:hover { opacity: 0.92; }
+      .toast-btn-row .toast-primary,
+      .toast-secondary {
+        flex: 1 1 auto;
+        min-width: 0;
+        padding: 5.5px 9px;
+        white-space: nowrap;
+        text-align: center;
+      }
+      .toast-secondary {
+        border: 1px solid var(--divider);
+        border-radius: 8px;
+        background: var(--chip-bg);
+        color: var(--fg);
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: border-color 0.16s ease, color 0.16s ease;
+      }
+      .toast-secondary:hover {
+        border-color: var(--tone-ok);
+        color: var(--tone-ok);
+      }
       .toast-dismiss {
         background: transparent;
         border: none;
@@ -1128,6 +1163,10 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
         font-size: 11px;
         cursor: pointer;
         padding: 4px 2px;
+      }
+      .toast-actions.has-pass-on .toast-dismiss {
+        align-self: flex-end;
+        padding: 1px 2px;
       }
       .toast-dismiss:hover { color: var(--fg); }
     `;
@@ -1185,17 +1224,16 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
     return String(input.textContent || '').trim();
   }
 
-  function insertCompactCommand() {
-    const cmd = '/compact';
+  function insertComposerText(text) {
     if (snapshot && currentPageConversationId() !== (snapshot.conversationId ?? null)) {
       return 'stale';
     }
     const input = findComposerEditableInput();
     if (input) {
       const existingDraft = readComposerDraftText(input);
-      if (existingDraft && existingDraft !== cmd) {
+      if (existingDraft && existingDraft !== text) {
         try {
-          navigator.clipboard?.writeText?.(cmd);
+          navigator.clipboard?.writeText?.(text);
           return 'draft-copied';
         } catch {
           return 'draft-kept';
@@ -1206,10 +1244,10 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
         if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
           const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
           const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-          if (setter) setter.call(input, cmd);
-          else input.value = cmd;
-          input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: cmd }));
-          input.setSelectionRange?.(cmd.length, cmd.length);
+          if (setter) setter.call(input, text);
+          else input.value = text;
+          input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+          input.setSelectionRange?.(text.length, text.length);
           return 'filled';
         }
         if (input.isContentEditable || input.getAttribute?.('contenteditable')) {
@@ -1220,17 +1258,17 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
             sel.removeAllRanges();
             sel.addRange(range);
           }
-          const ok = typeof document.execCommand === 'function' && document.execCommand('insertText', false, cmd);
+          const ok = typeof document.execCommand === 'function' && document.execCommand('insertText', false, text);
           if (!ok) {
-            input.textContent = cmd;
-            input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: cmd }));
+            input.textContent = text;
+            input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
           }
           return 'filled';
         }
       } catch {}
     }
     try {
-      navigator.clipboard?.writeText?.(cmd);
+      navigator.clipboard?.writeText?.(text);
       return 'copied';
     } catch {
       return 'failed';
@@ -1764,6 +1802,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
     const maxText = formatCompactTokens(ctx.maxTokens);
     const isCrit = level === 'critical';
     const tone = isCrit ? 'crit' : 'warn';
+    const showPassOn = Boolean(snapshot?.passOnInstalled);
     const title = isCrit
       ? isZh ? '上下文即将触顶 · 建议立即压缩' : 'Context near limit · Compact now'
       : isZh ? '上下文已偏高 · 建议压缩上下文' : 'High context · Consider compacting';
@@ -1774,8 +1813,35 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
       : isZh
         ? `当前已占用 ${pct}%（${usedText} / ${maxText}），此时压缩能保持推理质量并节省后续额度。`
         : `Using ${pct}% (${usedText} / ${maxText}). Compacting keeps responses fast and saves quota.`;
-    const primaryLabel = fillFeedbackText || (isZh ? '一键填入 /compact' : 'Insert /compact');
+    const primaryLabel =
+      fillFeedbackTarget === 'compact' && fillFeedbackText
+        ? fillFeedbackText
+        : isZh ? '一键填入 /compact' : 'Insert /compact';
+    const passOnLabel =
+      fillFeedbackTarget === 'passon' && fillFeedbackText
+        ? fillFeedbackText
+        : isZh ? '用 Pass On 换新窗' : 'Pass On new chat';
     const dismissLabel = isZh ? '本轮不再提醒' : 'Dismiss';
+    const actionsHtml = showPassOn
+      ? `
+      <div class="toast-actions has-pass-on">
+        <div class="toast-btn-row">
+          <button type="button" class="toast-primary" data-action="fill" style="background:var(--tone-${tone});">
+            ${escapeHtml(primaryLabel)}
+          </button>
+          <button type="button" class="toast-secondary" data-action="pass-on">
+            ${escapeHtml(passOnLabel)}
+          </button>
+        </div>
+        <button type="button" class="toast-dismiss" data-action="dismiss">${escapeHtml(dismissLabel)}</button>
+      </div>`
+      : `
+      <div class="toast-actions">
+        <button type="button" class="toast-primary" data-action="fill" style="background:var(--tone-${tone});">
+          ${escapeHtml(primaryLabel)}
+        </button>
+        <button type="button" class="toast-dismiss" data-action="dismiss">${escapeHtml(dismissLabel)}</button>
+      </div>`;
 
     return `
       <div class="toast-head">
@@ -1786,13 +1852,17 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
         <button type="button" class="toast-close" data-action="dismiss" aria-label="Close">✕</button>
       </div>
       <div class="toast-desc">${escapeHtml(desc)}</div>
-      <div class="toast-actions">
-        <button type="button" class="toast-primary" data-action="fill" style="background:var(--tone-${tone});">
-          ${escapeHtml(primaryLabel)}
-        </button>
-        <button type="button" class="toast-dismiss" data-action="dismiss">${escapeHtml(dismissLabel)}</button>
-      </div>
+      ${actionsHtml}
     `;
+  }
+
+  function clearFillFeedback() {
+    if (fillFeedbackTimer) {
+      clearTimeout(fillFeedbackTimer);
+      fillFeedbackTimer = null;
+    }
+    fillFeedbackTarget = null;
+    fillFeedbackText = '';
   }
 
   function updateOverlaysVisibility(forcePopoverRender = false) {
@@ -1825,8 +1895,10 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
     const toastLevel = shouldShowCompactToast();
     if (toastEl) {
       if (toastLevel) {
+        const showPassOn = Boolean(snapshot?.passOnInstalled);
         toastEl.classList.remove('tone-warn', 'tone-crit');
         toastEl.classList.add(toastLevel === 'critical' ? 'tone-crit' : 'tone-warn');
+        toastEl.classList.toggle('has-pass-on', showPassOn);
         toastEl.innerHTML = renderToastContent(toastLevel, isZh);
         positionOverlayAbovePill(toastEl);
         toastEl.classList.add('is-open');
@@ -1834,42 +1906,58 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
         toastEl.querySelectorAll('[data-action="dismiss"]').forEach((btn) => {
           btn.onclick = (e) => {
             e.stopPropagation();
+            clearFillFeedback();
             const convKey = snapshot?.conversationId || '__default__';
             dismissedLevels.set(convKey, toastLevel);
             updateOverlaysVisibility();
           };
         });
-        const fillBtn = toastEl.querySelector('[data-action="fill"]');
-        if (fillBtn) {
-          fillBtn.onclick = (e) => {
+        const bindToastAction = (selector, target, text, labels) => {
+          const btn = toastEl.querySelector(selector);
+          if (!btn) return;
+          btn.onclick = (e) => {
             e.stopPropagation();
             const clickedConvKey = currentPageConversationId() || '__default__';
-            const res = insertCompactCommand();
+            const res = insertComposerText(text);
             if (res === 'stale') {
               updateOverlaysVisibility();
               return;
             }
-            fillFeedbackText =
-              res === 'filled'
-                ? isZh ? '已填入 /compact ✓' : 'Inserted /compact ✓'
-                : res === 'draft-copied'
-                  ? isZh ? '保留草稿 · 已复制 /compact' : 'Draft kept · copied /compact'
-                  : res === 'draft-kept'
-                    ? isZh ? '已有草稿，请手动输入' : 'Draft kept · type /compact'
-                    : res === 'copied'
-                      ? isZh ? '已复制 /compact ✓' : 'Copied /compact ✓'
-                      : isZh ? '请手动输入 /compact' : 'Type /compact';
+            fillFeedbackTarget = target;
+            fillFeedbackText = labels[res] || labels.failed;
             updateOverlaysVisibility();
             if (fillFeedbackTimer) clearTimeout(fillFeedbackTimer);
             fillFeedbackTimer = setTimeout(() => {
-              fillFeedbackText = '';
+              clearFillFeedback();
               dismissedLevels.set(clickedConvKey, toastLevel);
               updateOverlaysVisibility();
             }, res === 'draft-copied' || res === 'draft-kept' ? 1600 : 900);
           };
+        };
+        bindToastAction('[data-action="fill"]', 'compact', '/compact', {
+          filled: isZh ? '已填入 /compact ✓' : 'Inserted /compact ✓',
+          'draft-copied': isZh ? '保留草稿 · 已复制 /compact' : 'Draft kept · copied /compact',
+          'draft-kept': isZh ? '已有草稿，请手动输入' : 'Draft kept · type /compact',
+          copied: isZh ? '已复制 /compact ✓' : 'Copied /compact ✓',
+          failed: isZh ? '请手动输入 /compact' : 'Type /compact',
+        });
+        if (showPassOn) {
+          bindToastAction(
+            '[data-action="pass-on"]',
+            'passon',
+            isZh ? '换个新窗继续' : 'start a fresh window and continue',
+            {
+              filled: isZh ? '已填入，回车换窗 ✓' : 'Inserted · press Enter',
+              'draft-copied': isZh ? '保留草稿 · 已复制换新窗话术' : 'Draft kept · copied text',
+              'draft-kept': isZh ? '已有草稿，请手动输入' : 'Draft kept · type manually',
+              copied: isZh ? '已复制换新窗话术 ✓' : 'Copied handoff text ✓',
+              failed: isZh ? '请说「换个新窗继续」' : 'Say "start a fresh window"',
+            }
+          );
         }
       } else {
-        toastEl.classList.remove('is-open');
+        clearFillFeedback();
+        toastEl.classList.remove('is-open', 'has-pass-on');
       }
     }
   }
@@ -2261,7 +2349,7 @@ export function createDesktopHudController({ detectDarkTheme, getLang, getUiThem
     lastPopoverHtml = '';
     if (mountCheckTimer && typeof clearInterval === 'function') clearInterval(mountCheckTimer);
     if (themePollTimer && typeof clearInterval === 'function') clearInterval(themePollTimer);
-    if (fillFeedbackTimer && typeof clearTimeout === 'function') clearTimeout(fillFeedbackTimer);
+    clearFillFeedback();
     document.removeEventListener('pointerdown', onDocPointerDown, true);
     document.removeEventListener('keydown', onDocKeyDown, true);
     window.removeEventListener('resize', onViewportChange);

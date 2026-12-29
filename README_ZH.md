@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | **额度与上下文双环监测** | 不知道当前对话上下文占了多少、各模型池 5 小时 / 每周还剩多少额度 | 固定停靠在 Antigravity 桌面版输入框底栏的极简双环微岛；单击无晃动展开双列总览卡，查看已用/上限 Token、新输入/缓存读取/回复输出/深度思考明细、缓存命中率与保温状态，以及各池 5h / 每周剩余与重置倒计时 |
 | **Google AI Studio API 花费与预算** | 切到本地 Gemini API Key (BYOK) 后看不清按 Token 花了多少钱、怕超预算 | 自动识别本地 API Key 模式（`isUsingLocalGeminiApiKey`），右环无缝切换为实时**今日预估花费（USD）**；离线读取本机 SQLite 按公开费率（含 95% 隐式缓存折扣与长上下文阶梯价）汇总本对话 / 今日 / 本月开销，直达 Google AI Studio Spend Cap 并支持本地标红预算预警 |
-| **75% / 90% 智能 `/compact` 提醒** | 长对话悄无声息触顶，响应变慢、推理变差、浪费额度 | 上下文跨过 **75%**（温和）与 **90%**（临界）且空闲待输入时弹出轻提醒；支持**一键填入 `/compact`**（仅填入绝不擅自发送，且绝不覆盖已有未发草稿）与本轮不再提醒 |
+| **75% / 90% 智能 `/compact` 与 Pass On 换窗提醒** | 长对话悄无声息触顶，响应变慢、推理变差、浪费额度 | 上下文跨过 **75%**（温和）与 **90%**（临界）且空闲待输入时弹出轻提醒；支持**一键填入 `/compact`**（仅填入绝不擅自发送，且绝不覆盖已有未发草稿）；检测到本机装有 [**Pass On**](https://github.com/sptang2027/pass-on) 时自动显示「用 Pass On 换新窗」联动按钮（未安装完全隐藏、零打扰） |
 | **独立 4 套外观 + 界面语言切换** | 不依赖汉化插件或其他工具，全球用户开箱即用 | 右键点击双环胶囊直接弹出独立外观菜单，一键切换 **阿波罗 / 薄荷 / 晴空 / 系统** 4 套主题（浅/深色自适应，存 `agyPlusUiThemeV1` 且跨标签同步），并支持 `自动 / 中文 / EN` 语言切换（默认自动跟随页面/浏览器语言） |
 | **底栏固定停靠 + 共享拖拽排序** | 多个底栏插件顺序错乱或互相覆盖 | 保持底栏固定停靠（不拉脱），支持左右丝滑拖拽换位与 FLIP 回弹；通过共享 `agentDockOrderV1` 与 `agent-dock:sync` 事件与 `agy-zh` / `agent-finder` / `agent-mark` 实时同步所有 `[data-agent-dock-id]` 兄弟顺序 |
 
@@ -159,12 +159,13 @@ node --test --test-timeout=30000 tests/*.test.mjs      # 运行全套回归测�
 
 | 工具 | 解决什么问题 |
 | --- | --- |
-| **agy-plus**（当前仓库） | 额度与上下文双环监测、Google AI Studio API 花费/预算追踪与 75%/90% 智能 `/compact` 提醒 |
+| **agy-plus**（当前仓库） | 额度与上下文双环监测、Google AI Studio API 花费/预算追踪与 75%/90% 智能 `/compact` 及 Pass On 换窗提醒 |
 | [**agy-zh**](https://github.com/sptang2027/agy-zh) | Antigravity 桌面版与 IDE 中英文实时无损汉化（原 AGY Plus 汉化模块独立拆分） |
 | [**agent-mark**](https://github.com/sptang2027/agent-mark) | AI 长文零遮挡逐段/划词与原生语音批注，支持图片与文件附件（原 AGY Plus 批注模块独立拆分） |
 | [**agent-finder**](https://github.com/sptang2027/agent-finder) | 右侧边缘鱼眼时间轴、压缩前完整历史找回与同项目跨对话全文检索 |
 | [**agy-region-unblock**](https://github.com/sptang2027/agy-region-unblock) | 解除 Antigravity 地区限制（`403`/`400`）与免 TUN 智能代理分流 |
 | [**seen-it**](https://github.com/sptang2027/seen-it) | 给编程 Agent 省 Token 的本地网页/视频/文档记忆库 |
+| [**pass-on**](https://github.com/sptang2027/pass-on) | 长对话一键热交接开新窗与跨项目工作记忆（与 AGY Plus 75%/90% 浮窗直连联动，自动挂载 Seen It 资料指针） |
 
 ## 致谢与开源协议
 
